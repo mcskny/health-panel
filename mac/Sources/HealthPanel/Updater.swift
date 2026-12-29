@@ -47,13 +47,13 @@ final class Updater: ObservableObject {
         do { try p.run() } catch { durum = .hata }
     }
 
-    /// The installer quits and reopens the app, so the script runs in its own process group.
+    /// The installer quits and reopens the app; the script runs in the background and outlives it.
     func kur() {
         guard let betik, durum != .kuruluyor else { return }
         durum = .kuruluyor
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        p.arguments = ["-c", "setopt monitor; /bin/bash \"$0\" > \"$1\" 2>&1 & wait $!", betik, Self.gunluk.path]
+        p.arguments = ["-c", "/bin/bash \"$0\" > \"$1\" 2>&1 & wait $!", betik, Self.gunluk.path]
         p.terminationHandler = { p in
             let tamam = p.terminationStatus == 0
             Task { @MainActor in self.durum = tamam ? .guncel : .hata }
