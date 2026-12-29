@@ -1,44 +1,46 @@
-# Sağlık Paneli
+# Sağlık Paneli (Health Panel)
 
-Huawei saatinin verisini kendi sunucuna toplayan, ondan günlük **toparlanma, uyku ve yük** puanı çıkaran ve Mac menü çubuğunda gösteren küçük bir sistem. Puanlar kendi ortalamana göre hesaplanır; "Bugün nasılsın?" cevapların geldikçe ağırlıklar sana göre ayarlanır.
+[Türkçe](README.md) · **English**
 
-**Türkçe** · [English](README.en.md)
+A small self-hosted system that collects your Huawei watch data on your own server, turns it into daily **recovery, sleep and strain** scores, and shows them in the macOS menu bar. Scores are relative to your own baseline, and the weights adapt to you as you answer "How are you today?".
 
-<img src="docs/panel.png" width="392" alt="Menü çubuğu paneli, demo veriyle">
+> The app interface and the generated notes are in Turkish for now; this guide covers the whole setup in English.
 
-*Görüntüdeki veriler uydurmadır (uygulamanın demo modu).*
+<img src="docs/panel.png" width="392" alt="Menu bar panel with demo data">
 
-> Tıbbi ölçüm ya da tavsiye değildir. Huawei veya WHOOP ile bir bağı yoktur; formüller ve ağırlıklar bu projeye aittir.
+*The data in the screenshot is made up (the app's demo mode).*
 
-## Nasıl çalışır
+> Not a medical device and not medical advice. Not affiliated with Huawei or WHOOP; the formulas and weights belong to this project.
+
+## How it works
 
 ```
-Huawei saat → Huawei Health → Health Sync → Health Connect → HC Webhook → senin sunucun → Mac paneli
-                        (Android telefon)                                  puan.py       + Markdown notlar
+Huawei watch → Huawei Health → Health Sync → Health Connect → HC Webhook → your server → Mac panel
+                          (Android phone)                                  puan.py       + Markdown notes
 ```
 
-| Parça | Ne yapar |
+| Part | What it does |
 |---|---|
-| `sunucu/alici.py` | Telefondan gelen veriyi alır, SQLite'a yazar, günlük ve haftalık Markdown notu üretir |
-| `sunucu/puan.py` | Puanları hesaplar ve geri bildirimden öğrenir |
-| `mac/` | SwiftUI menü çubuğu uygulaması |
+| `sunucu/alici.py` | Receives data from the phone, stores it in SQLite, writes daily and weekly Markdown notes |
+| `sunucu/puan.py` | Computes the scores and learns from feedback |
+| `mac/` | SwiftUI menu bar app |
 
-Sunucuda yalnız Python standart kütüphanesi kullanılır. Veri senin sunucunda kalır; Mac uygulaması ayrıca yalnız hava durumu için Open-Meteo'ya bağlanır, o da şehir yazarsan.
+The server uses only the Python standard library. Your data stays on your server; the Mac app also contacts Open-Meteo for weather, and only if you set a city.
 
-## Gerekenler
+## Requirements
 
-- Android 12+ telefon ve Huawei saat (Huawei Watch Fit 4 Pro ile denendi). Başka marka mı? → [Diğer saatleri bağlama](docs/saatler.md)
-- [Health Sync](https://healthsync.app) (ücretli, deneme süresi var) ve [HC Webhook](https://github.com/mcnaveen/health-connect-webhook) (açık kaynak)
-- İnternetten erişilebilen, systemd kullanan bir Linux sunucu; Python 3.10+
-- macOS 14+ ve Xcode ya da Command Line Tools (Swift 6)
+- An Android 12+ phone and a Huawei watch (tested with the Huawei Watch Fit 4 Pro). Another brand? → [Connecting other watches](docs/watches.md)
+- [Health Sync](https://healthsync.app) (paid, with a trial) and [HC Webhook](https://github.com/mcnaveen/health-connect-webhook) (open source)
+- A Linux server with systemd and Python 3.10+, reachable from the internet
+- macOS 14+ with Xcode or the Command Line Tools (Swift 6)
 
-Önce panele bakmak istersen: 4. adımda uygulamayı kurup dişli menüsünden **Demo veriler**'i aç. Sunucu gerekmez.
+To look at the panel first: install the app (step 4) and turn on **Demo veriler** (demo data) in the gear menu. No server needed.
 
-## Kurulum
+## Setup
 
-### 1. Sunucuyu kur
+### 1. Install the server
 
-Sunucuda:
+On the server:
 
 ```bash
 git clone https://github.com/mcskny/saglik-paneli.git
@@ -48,26 +50,26 @@ git clone https://github.com/mcskny/saglik-paneli.git
 cd saglik-paneli/sunucu && ./kur.sh
 ```
 
-Betik dosyaları `~/saglik` altına kopyalar, rastgele bir anahtar üretir ve `saglik-alici` servisini başlatır (servis için `sudo` ister). Denetle:
+The script copies the files to `~/saglik`, generates a random key and starts the `saglik-alici` service (it asks for `sudo`). Check it:
 
 ```bash
 curl http://127.0.0.1:8787/saglik/durum
 ```
 
-`{"ok": true}` görmelisin. Sonra anahtarını oku; 3. ve 4. adımda gerekecek:
+You should see `{"ok": true}`. Then read your key; steps 3 and 4 need it:
 
 ```bash
 cat ~/saglik/anahtar
 ```
 
-İstersen `~/saglik/ayar.json` içinde kalkış saatini, yaşını ve saat dilimini değiştir, ardından `sudo systemctl restart saglik-alici` çalıştır.
+Optional settings live in `~/saglik/ayar.json`: `saat_dilimi` (time zone), `kalkis` (target wake-up time), `yas` (age), `kaynaklar` (accepted source apps). Run `sudo systemctl restart saglik-alici` after a change.
 
-### 2. HTTPS aç
+### 2. Add HTTPS
 
-Servis yalnız sunucunun içinden erişilir (`127.0.0.1`); dışarıya HTTPS ile açılmalı. [Caddy](https://caddyserver.com/docs/install) kur ve `/etc/caddy/Caddyfile` dosyasına ekle:
+The service only listens on `127.0.0.1`, so expose it over HTTPS. Install [Caddy](https://caddyserver.com/docs/install) and add this to `/etc/caddy/Caddyfile`:
 
 ```
-ALAN-ADIN {
+YOUR-DOMAIN {
 	handle /saglik* {
 		reverse_proxy 127.0.0.1:8787
 	}
@@ -81,26 +83,26 @@ ALAN-ADIN {
 sudo systemctl reload caddy
 ```
 
-Güvenlik duvarında 80 ve 443 portları açık olmalı. Alan adın yoksa [sslip.io](https://sslip.io) kullanabilirsin: IP'n `203.0.113.10` ise adres `203-0-113-10.sslip.io` olur. Başka bir cihazdan `https://ALAN-ADIN/saglik/durum` adresini açıp `{"ok": true}` gördüğünü doğrula.
+Ports 80 and 443 must be open. No domain? Use [sslip.io](https://sslip.io): for the IP `203.0.113.10` the address is `203-0-113-10.sslip.io`. From another device, open `https://YOUR-DOMAIN/saglik/durum` and check that you see `{"ok": true}`.
 
-### 3. Telefonu bağla
+### 3. Connect the phone
 
-1. **Huawei Health:** saati eşle, uyku ve nabız takibini aç.
-2. **Health Sync:** kaynak olarak Huawei Health'i, hedef olarak Health Connect'i seç; uyku, nabız, HRV, oksijen, sıcaklık, adım, kalori ve antrenmanı aç.
+1. **Huawei Health:** pair the watch; turn on sleep and heart rate tracking.
+2. **Health Sync:** choose Huawei Health as the source and Health Connect as the destination; enable sleep, heart rate, HRV, oxygen, temperature, steps, calories and workouts.
 3. **HC Webhook:**
-   - Adres: `https://ALAN-ADIN/saglik`
-   - Başlık (header): `x-api-key`, değeri 1. adımdaki anahtar
-   - Bütün veri türlerini seç, Health Connect izinlerini (arka plan izni dahil) ver
-   - Adım, mesafe ve kaloride çözünürlüğü **Full** yap; yoksa saatlik adım grafiği boş kalır
-   - Eşitleme aralığını 30 dakika yap
-4. Health Sync ve HC Webhook için pil kısıtlamasını kapat.
-5. Telefonun kendi sağlık uygulaması Health Connect'e yazıyorsa o izni kapat; adımlar iki kez sayılabilir.
+   - URL: `https://YOUR-DOMAIN/saglik`
+   - Header: `x-api-key`, with the key from step 1
+   - Select all data types and grant the Health Connect permissions, including background access
+   - Set the resolution of steps, distance and calories to **Full**, otherwise the hourly step chart stays empty
+   - Set the interval to 30 minutes
+4. Turn off battery restrictions for Health Sync and HC Webhook.
+5. If the phone's own health app writes to Health Connect, revoke that permission; steps could be counted twice.
 
-HC Webhook'ta elle eşitle. Sunucuda `~/saglik/kasa/notes/saglik/` altında günün notu oluşmalı.
+Run a manual sync in HC Webhook. A note for today should appear under `~/saglik/kasa/notes/saglik/` on the server.
 
-### 4. Mac uygulamasını kur
+### 4. Install the Mac app
 
-Mac'te:
+On the Mac:
 
 ```bash
 git clone https://github.com/mcskny/saglik-paneli.git
@@ -110,62 +112,62 @@ git clone https://github.com/mcskny/saglik-paneli.git
 cd saglik-paneli/mac && ./kur.sh
 ```
 
-İlk çalıştırma `~/.config/saglik-paneli/ayar.json` dosyasını oluşturup durur. Dosyaya sunucu adresini (`https://ALAN-ADIN/saglik`) ve anahtarı yaz, sonra aynı komutu yeniden çalıştır. Uygulama derlenir, `~/Applications/Sağlık.app` olarak kurulur ve oturum açılışında başlar.
+The first run creates `~/.config/saglik-paneli/ayar.json` and stops. Put your server address (`https://YOUR-DOMAIN/saglik`) and key in it, then run the same command again. The app is built, installed as `~/Applications/Sağlık.app` and starts at login.
 
-| Ayar | Açıklama |
+| Setting | Meaning |
 |---|---|
-| `sunucu`, `anahtar` | Zorunlu |
-| `yas` | Tahmini en yüksek nabız için |
-| `sehir`, `enlem`, `boylam` | Hava satırı; silersen satır görünmez ve istek yapılmaz |
-| `notKlasoru` | İsteğe bağlı; notlar Mac'e eşitleniyorsa "Notu aç" düğmesi çıkar |
+| `sunucu`, `anahtar` | Server address and key; required |
+| `yas` | Age, for the estimated maximum heart rate |
+| `sehir`, `enlem`, `boylam` | City, latitude, longitude for weather; remove them to hide the row and make no request |
+| `notKlasoru` | Optional folder with the synced notes; shows the "Notu aç" (open note) button |
 
-## Paneli düzenle
+## Editing the panel
 
-Panelin altındaki **Düzenle**'ye bas: oklarla kapsülleri yukarı ya da aşağı taşı, eksiyle kaldır, artıyla geri getir. Karolar (adım, uyku, nabız...) ayrıca sıralanır. **Varsayılan** ilk düzene döndürür.
+Press **Düzenle** (edit) at the bottom of the panel: move cards with the arrows, remove them with minus, bring them back with plus. The small tiles are ordered separately. **Varsayılan** restores the default layout.
 
-Eğilim grafiğinin Uyku sekmesinde fareyi bir evrenin üstüne getirince o evre parlar ve süresi yazılır.
+In the Uyku (sleep) tab of the trend chart, hover over a sleep stage to highlight it and see its duration.
 
-## Puanlar
+## Scores
 
-**Toparlanma (0–100)**, başlangıç ağırlıklarıyla:
+**Recovery (0–100)**, with the starting weights:
 
-| Bileşen | Ağırlık | Nasıl okunur |
+| Component | Weight | How it is read |
 |---|---|---|
-| Gece HRV'si | 38 | Kendi ortalamana göre |
-| Uyku süresi | 28 | O geceki ihtiyacına göre (8 saat + uyku borcu + yük payı) |
-| Gece nabzı | 10 | Kendi ortalamana göre; az ölçüm gelen gecede etkisi düşer |
-| Uyku kalitesi | 9 | Derin + REM süresi; uyanık geçen süre düşürür |
-| Dünkü yük | 8 | Kendi olağan gününe göre |
-| Gece bilek sıcaklığı | 7 | Yalnız olağanın üstüne çıkınca düşürür |
+| Night HRV | 38 | Against your own average |
+| Sleep duration | 28 | Against that night's need (8 h + sleep debt + strain) |
+| Night heart rate | 10 | Against your own average; counts less on nights with few samples |
+| Sleep quality | 9 | Deep + REM time; time awake lowers it |
+| Yesterday's strain | 8 | Against your own usual day |
+| Night wrist temperature | 7 | Only lowers the score when above your usual |
 
-- **Kişisel taban:** son 30 gün, yakın geceler ağır basar. En az 4 gece gerekir; o zamana kadar puan uykuya dayanır.
-- **Uyku (0–100):** süre 65, kalite 20, yatış düzeni 15.
-- **Yük (0–21):** aktif kaloriden tahmin. Saat, nabzı bu zincirle seyrek aktardığı için nabızdan hesaplanmaz; saatte başlatılmayan ağırlık antrenmanı eksik görünür.
+- **Personal baseline:** the last 30 days, with recent nights weighing more. It needs at least 4 nights; until then the score relies on sleep.
+- **Sleep (0–100):** duration 65, quality 20, bedtime regularity 15.
+- **Strain (0–21):** estimated from active calories, because heart rate arrives too sparsely through this chain. Strength training that you do not start on the watch is under-counted.
 
-### Zamanla nasıl iyileşir
+### How it improves over time
 
-Paneldeki **"Bugün nasılsın?"** satırını işaretle. İstersen Huawei Health'in hazırlık puanını da sunucuda girebilirsin:
+Answer **"Bugün nasılsın?"** (How are you today?) in the panel: Çok kötü, Kötü, Orta, İyi, Çok iyi (very bad to very good). You can also enter Huawei Health's readiness score on the server:
 
 ```bash
 python3 -I ~/saglik/alici.py geri 2026-01-15 huawei 62
 ```
 
-8 günlük geri bildirimden sonra sistem, ağırlıkları senin cevaplarına uyduran bir model kurar. Model, her günü o günü görmeden tahmin ederek sınanır ve ancak başlangıç ağırlıklarından en az %7 iyiyse kullanılır. Her gün yalnız kendinden önceki cevaplarla puanlanır; geçmiş puanlar sonradan oynamaz. Cevabı puana bakmadan vermek daha iyi sonuç verir.
+After 8 days of feedback the system fits the weights to your answers. The model is tested by predicting each day without having seen it, and is used only if it beats the starting weights by at least 7%. Each day is scored using only earlier answers, so past scores do not shift. Answering before you look at the score gives better results.
 
-## Sorun giderme
+## Troubleshooting
 
-| Belirti | Bak |
+| Symptom | Check |
 |---|---|
-| Sunucu 401 dönüyor | `x-api-key` değeri `~/saglik/anahtar` ile aynı mı? |
-| Hiç veri görünmüyor ama sunucu 200 dönüyor | `python3 -I ~/saglik/alici.py kaynaklar`: uygulaman "Elenen" altında mı? |
-| Yalnız adım geliyor | Health Sync'in Huawei Health bağlantısı; ilk eşitleme saatler sürebilir |
-| Veri kendiliğinden gelmiyor | HC Webhook'un arka plan izni ve pil kısıtlaması |
-| Panel "Ayar dosyası eksik" diyor | `~/.config/saglik-paneli/ayar.json` geçerli JSON mu? Düzeltince uygulamayı yeniden aç |
-| Puan yok | O günün uyku verisi henüz gelmemiştir |
+| The server returns 401 | Does `x-api-key` match `~/saglik/anahtar`? |
+| The server returns 200 but nothing shows up | `python3 -I ~/saglik/alici.py kaynaklar`: is your app listed under "Elenen" (rejected)? |
+| Only steps arrive | Health Sync's connection to Huawei Health; the first sync can take hours |
+| Data does not arrive on its own | HC Webhook's background permission and battery restrictions |
+| The panel says "Ayar dosyası eksik" | Is `~/.config/saglik-paneli/ayar.json` valid JSON? Fix it and reopen the app |
+| No score | That day's sleep data has not arrived yet |
 
-Sunucu günlüğü: `journalctl -u saglik-alici -n 50`. Bütün notları yeniden üretmek için: `python3 -I ~/saglik/alici.py yeniden`.
+Server log: `journalctl -u saglik-alici -n 50`. To regenerate all notes: `python3 -I ~/saglik/alici.py yeniden`.
 
-## Geliştirme
+## Development
 
 ```bash
 cd sunucu && python3 -m unittest -v
@@ -175,8 +177,8 @@ cd sunucu && python3 -m unittest -v
 cd mac && swift build && .build/debug/SaglikMenu --onizleme demo panel.png
 ```
 
-Anahtar, ayar dosyası ve veritabanları `.gitignore` içindedir; bunları repoya ekleme.
+Keys, settings and databases are in `.gitignore`; do not add them to the repository.
 
-## Lisans
+## License
 
 [GPL-3.0](LICENSE)

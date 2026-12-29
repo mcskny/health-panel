@@ -1,0 +1,9 @@
+{
+  "language": "en",
+  "timezone": "Europe/Istanbul",
+  "vault": "~/health-panel-data/vault",
+  "notes_path": "notes/health",
+  "wake_time": "07:00",
+  "age": 30,
+  "sources": ["nl.appyhapps.healthsync"]
+}

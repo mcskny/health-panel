@@ -1,33 +1,33 @@
-"""WHOOP benzeri günlük puanlar: Toparlanma (0-100), Uyku (0-100), Yük (0-21) ve uyku borcu.
+"""Daily scores: recovery (0-100), sleep (0-100), strain (0-21) and sleep debt.
 
-Tıbbi ölçüm değildir; kişinin kendi ortalamasına göre bir yön göstergesidir.
-Yük, nabızdan değil aktif kaloriden tahmin edilir: saat nabzı saatte yaklaşık bir kez aktarıyor.
-Girdi: alici.gun_ozeti() sözlükleri. 'onceki' eskiden yeniye, bugünü içermeyen günlerdir.
+Not a medical measurement; it shows direction relative to the person's own average.
+Strain is estimated from active calories, not heart rate: the watch passes on heart rate only about once an hour.
+Input: the dictionaries of receiver.gun_ozeti(). 'onceki' holds earlier days, oldest first, without today.
 
-Zamanla iyileşme iki yoldan olur:
-1. Kişisel taban: her gece ortalamayı ve olağan oynamayı günceller; az geceyle sinyalin ağırlığı düşüktür, gece biriktikçe artar.
-2. Geri bildirim: kullanıcının hissi (1-5) ve Huawei puanı, ağırlıkları başlangıç değerlerinden kişiye doğru kaydırır (model()).
-   Yalnız görmediği günleri eskisinden iyi tahmin ediyorsa devreye girer.
+It improves over time in two ways:
+1. Personal baseline: every night updates the average and the usual variation; a signal weighs little at first and more as nights add up.
+2. Feedback: how the user feels (1-5) and the Huawei score move the weights from the starting values towards the person (model()).
+   The result is used only if it predicts days it has not seen better than the starting weights do.
 """
 import json
 import math
 from functools import lru_cache
 from datetime import datetime
 
-TEMEL_UYKU = 480        # dk: borç ve yük yokken gecelik ihtiyaç
-DERIN_REM_HEDEF = 192   # dk: 8 saatlik uykunun %40'ı
-VERIM_HEDEF = 0.95      # yatakta geçen sürenin uykuda geçen payı; altı kaliteyi düşürür
-UYKU_TABANI = 180       # dk: bu sürede uyku süresi bileşeni 0 olur
-BORC_GECE = 7           # borca bakılan son gece sayısı
-BORC_GERI_ODEME = 60    # dk: bir gecede ihtiyaca eklenen en çok borç payı
-TABAN_GUN = 4           # gece HRV / nabız / sıcaklık için gereken en az geçmiş gece
-TABAN_YARI = 15         # gün: tabanda bu kadar eski bir gece yarım sayılır
-AGIRLIK = {'hrv': 38, 'uyku': 28, 'dinlenme': 10, 'kalite': 9, 'yuk': 8, 'sicaklik': 7}   # öğrenmeden önceki değerler
-OLAGAN = {'hrv': 0.10, 'dinlenme': 3.0, 'sicaklik': 0.25, 'yuk': 3.0}   # veri azken varsayılan gece-gece oynama (HRV logaritmik)
-GERI_GUN = 8            # ağırlık öğrenmek için gereken en az geri bildirimli gün
-GERI_SON = 90           # öğrenmede bakılan son geri bildirimli gün sayısı
+TEMEL_UYKU = 480        # min: nightly need without debt or strain
+DERIN_REM_HEDEF = 192   # min: 40% of an 8-hour sleep
+VERIM_HEDEF = 0.95      # share of time in bed spent asleep; below this, quality drops
+UYKU_TABANI = 180       # min: the sleep duration component is 0 here
+BORC_GECE = 7           # nights that count towards sleep debt
+BORC_GERI_ODEME = 60    # min: most debt added to one night's need
+TABAN_GUN = 4           # earlier nights needed for night HRV / heart rate / temperature
+TABAN_YARI = 15         # days: a night this old counts half in the baseline
+AGIRLIK = {'hrv': 38, 'uyku': 28, 'dinlenme': 10, 'kalite': 9, 'yuk': 8, 'sicaklik': 7}   # before learning
+OLAGAN = {'hrv': 0.10, 'dinlenme': 3.0, 'sicaklik': 0.25, 'yuk': 3.0}   # assumed night-to-night variation while data is scarce (HRV is logarithmic)
+GERI_GUN = 8            # days of feedback needed before learning weights
+GERI_SON = 90           # most recent feedback days used
 KAYNAKLAR = {'his': (1, 5), 'huawei': (0, 100)}
-YUK_KCAL = 500          # aktif kcal ölçeği: 350 kcal ~ 10,6; 700 kcal ~ 15,8
+YUK_KCAL = 500          # active kcal scale: 350 kcal ~ 10.6; 700 kcal ~ 15.8
 
 
 def sinirla(x, alt=0, ust=100):
@@ -48,7 +48,7 @@ def yuk_adi(y):
 
 
 def borc(geceler):
-    """Son gecelerin net açığı (dk). Fazla uyku borcu azaltır ama eksiye düşürmez; verisi olmayan gece atlanır."""
+    """Net shortfall of recent nights (min). Extra sleep reduces debt but never below zero; nights without data are skipped."""
     b = 0
     for o in geceler[-BORC_GECE:]:
         if o.get('uyku_dk'):
@@ -77,30 +77,30 @@ def uyku_puani(o, onceki):
     b['sure'], a['sure'] = sinirla((o['uyku_dk'] - UYKU_TABANI) / (gerek - UYKU_TABANI) * 100), 65
     evre = o.get('uyku_evre') or {}
     if evre.get('derin') is not None or evre.get('REM') is not None:
-        # Orana değil süreye bakılır: oran, kısa uykuyu olduğundan iyi gösterir. Uyanık geçen süre puanı düşürür.
+        # Uses duration, not share: a share makes a short sleep look better than it was. Time awake lowers the score.
         uyanik = sum(evre.get(k, 0) for k in ('uyanık', 'yatakta uyanık', 'yatak dışı'))
         verim = o['uyku_dk'] / (o['uyku_dk'] + uyanik)
         b['kalite'] = sinirla((evre.get('derin', 0) + evre.get('REM', 0)) / DERIN_REM_HEDEF * 100) * min(1, verim / VERIM_HEDEF)
         a['kalite'] = 20
     gecmis = [y for y in map(yatis_dk, onceki[-7:]) if y is not None]
     if len(gecmis) >= 3 and yatis_dk(o) is not None:
-        # İlk 30 dk sapma serbest, 3,5 saatte 0.
+        # The first 30 min of deviation are free; 3.5 hours gives 0.
         b['duzen'], a['duzen'] = sinirla(100 - max(0, abs(yatis_dk(o) - ort(gecmis)) - 30) / 1.8), 15
     return {'puan': round(sum(b[k] * a[k] for k in b) / sum(a.values())), 'ihtiyac_dk': gerek,
             'bilesen': {k: round(v) for k, v in b.items()}}
 
 
 def taban_z(deger, gecmis, olagan):
-    """Değerin kişisel tabandan kaç olağan oynama uzakta olduğu. gecmis: [(kaç gün önce, değer)]."""
+    """How many usual variations the value is from the personal baseline. gecmis: [(days ago, value)]."""
     w = [0.5 ** (g / TABAN_YARI) for g, _ in gecmis]
     m = sum(a * v for a, (_, v) in zip(w, gecmis)) / sum(w)
-    # Varsayılan oynama 5 gecelik ağırlıkla karışır; gece biriktikçe kişinin kendi oynaması baskın olur.
+    # The assumed variation is mixed in with the weight of 5 nights; the person's own variation takes over as nights add up.
     s2 = (5 * olagan ** 2 + sum(a * (v - m) ** 2 for a, (_, v) in zip(w, gecmis))) / (5 + sum(w))
     return (deger - m) / math.sqrt(s2)
 
 
 def bilesenler(o, onceki):
-    """Toparlanma bileşenleri (0-100), ağırlık çarpanları (0-1: sinyale ne kadar güvenildiği) ve taban gece sayısı."""
+    """Recovery components (0-100), weight factors (0-1: trust in the signal) and the number of baseline nights."""
     b, g = {}, {}
     def gecmis(alan, f=lambda x: x):
         n = len(onceki)
@@ -111,11 +111,11 @@ def bilesenler(o, onceki):
         if not v or len(t[k]) < TABAN_GUN:
             continue
         z = taban_z(v, t[k], OLAGAN[k])
-        # Sıcaklıkta yalnız yükselme puan düşürür; serin gece iyi ya da kötü sayılmaz.
+        # Only a higher temperature lowers the score; a cool night is neither good nor bad.
         b[k] = sinirla(60 + 20 * z if k == 'hrv' else 60 - 20 * z if k == 'dinlenme' else 70 - 20 * max(0, z - 0.5))
         g[k] = len(t[k]) / (len(t[k]) + 3)
     if 'dinlenme' in g:
-        g['dinlenme'] *= min(1, o.get('nabiz_gece_n', 0) / 6)   # saat nabzı gecede 3-10 kez aktarıyor
+        g['dinlenme'] *= min(1, o.get('nabiz_gece_n', 0) / 6)   # the watch passes on heart rate 3-10 times a night
     u = uyku_puani(o, onceki)
     if u:
         b['uyku'] = u['bilesen']['sure']
@@ -124,7 +124,7 @@ def bilesenler(o, onceki):
     dun = yuk(onceki[-1]) if onceki else None
     yukler = [(len(onceki) - i, y) for i, y in enumerate(map(yuk, onceki[:-1])) if y is not None]
     if dun is not None and len(yukler) >= TABAN_GUN:
-        # Kişinin olağan gününe göre: olağan gün 60, dinlenme günü daha yüksek, ağır gün daha düşük.
+        # Against the person's usual day: usual is 60, a rest day higher, a hard day lower.
         b['yuk'], g['yuk'] = sinirla(60 - 20 * taban_z(dun, yukler, OLAGAN['yuk'])), len(yukler) / (len(yukler) + 3)
     if 'uyku' not in b and 'hrv' not in b:
         return None
@@ -138,12 +138,12 @@ def birlestir(x, agirlik=AGIRLIK, kayma=0):
 
 
 def geri_puan(kaynak, deger):
-    """Geri bildirimi 0-100'e çevirir: his 1-5 -> 10, 30, 50, 70, 90."""
+    """Converts feedback to 0-100: feeling 1-5 -> 10, 30, 50, 70, 90."""
     return deger * 20 - 10 if kaynak == 'his' else deger
 
 
 def coz(A, y):
-    """Küçük doğrusal sistem (Gauss, pivotlu)."""
+    """Small linear system (Gauss with pivoting)."""
     n = len(y)
     M = [A[i][:] + [y[i]] for i in range(n)]
     for i in range(n):
@@ -160,17 +160,17 @@ def coz(A, y):
 
 
 ADLAR = list(AGIRLIK)
-ONEM = {'his': 1.0, 'huawei': 0.5}   # his doğrudan ölçmek istediğimiz şey; Huawei ikinci görüş
+ONEM = {'his': 1.0, 'huawei': 0.5}   # the feeling is what we want to predict; Huawei is a second opinion
 
 
 def uydur(satirlar, agirlik_ogren):
-    """Başlangıç ağırlıklarına bağlı (ridge) uydurma. satirlar: [(gun, kaynak, y, x)] -> (ağırlıklar, {kaynak: kayma})."""
+    """Ridge fit tied to the starting weights. satirlar: [(day, source, y, x)] -> (weights, {source: offset})."""
     m = len(ADLAR)
     A = [[0.0] * (m + 2) for _ in range(m + 2)]
     v = [0.0] * (m + 2)
     for i in range(m):
-        A[i][i] = 600 if agirlik_ogren else 1e9   # ağırlık değişimi ~%50 oynama payıyla başlangıca çekilir
-    A[m][m] = A[m + 1][m + 1] = 1.5               # sabit kayma ~10 puan payıyla sıfıra çekilir
+        A[i][i] = 600 if agirlik_ogren else 1e9   # weight changes are pulled back to the start, allowing about 50%
+    A[m][m] = A[m + 1][m + 1] = 1.5               # the offset is pulled to zero, allowing about 10 points
     for _, kaynak, y, x in satirlar:
         f = birlestir(x)
         top = sum(AGIRLIK[k] * x['g'][k] for k in x['b'])
@@ -198,13 +198,13 @@ def _model(anahtar):
     sonuc['hata_once'] = round(hata(lambda g, k, x: birlestir(x)), 1)
     if n < GERI_GUN:
         return sonuc
-    # Her gün, o gün hiç görülmeden kurulan modelle tahmin edilir; ezberleyen model burada kaybeder.
+    # Each day is predicted by a model that never saw it; a model that memorizes loses here.
     adaylar = []
     for ogren in (False, True):
         disi = {g: uydur([s for s in satirlar if s[0] != g], ogren) for g in gunler}
         adaylar.append((hata(lambda g, k, x: birlestir(x, disi[g][0], disi[g][1][k])), ogren))
     if adaylar[1][0] > 0.97 * adaylar[0][0]:
-        adaylar.pop()   # ağırlık değiştirmek, yalnız kaydırmaya göre belirgin kazandırmıyor
+        adaylar.pop()   # changing the weights is not clearly better than an offset alone
     en_iyi, ogren = min(adaylar)
     if en_iyi > 0.93 * hata(lambda g, k, x: birlestir(x)):
         return sonuc
@@ -215,14 +215,14 @@ def _model(anahtar):
 
 
 def model(etiketler, gun):
-    """Yalnız 'gun'den önceki geri bildirimlerle öğrenir: geçmiş puanlar sonradan değişmez, gün kendi cevabını görmez."""
+    """Learns only from feedback before 'gun': past scores never change and a day never sees its own answer."""
     e = [x for x in etiketler if x[0] < gun]
     son = sorted({x[0] for x in e})[-GERI_SON:]
     return _model(tuple(x for x in e if x[0] in set(son)))
 
 
 def hazirlik(o, onceki, m=None):
-    """Toparlanma. Anahtar adları Mac uygulamaları için korunur; 'dinlenme' artık uykudaki nabızdır."""
+    """Recovery. Key names are kept for the Mac apps; 'dinlenme' is the heart rate during sleep."""
     x = bilesenler(o, onceki)
     if not x:
         return None
@@ -234,7 +234,7 @@ def hazirlik(o, onceki, m=None):
 
 
 def puanla(o, onceki, m=None):
-    """Özet sözlüğüne 'hazirlik' ve 'skor' ekler."""
+    """Adds 'hazirlik' (recovery) and 'skor' (sleep, strain, debt) to the day's dictionary."""
     h, u, y = hazirlik(o, onceki, m), uyku_puani(o, onceki), yuk(o)
     if h:
         o['hazirlik'] = h

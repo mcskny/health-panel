@@ -1,48 +1,76 @@
 #!/usr/bin/env python3
-"""HC Webhook verisini alir, SQLite'a yazar ve kasaya gunluk saglik notu uretir."""
-import gzip, hmac, json, os, sqlite3, subprocess, sys, time
+"""Receives HC Webhook data, stores it in SQLite, scores each day and writes Markdown health notes."""
+import gzip, hmac, json, os, sqlite3, sys, time, urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
-# Servis 'python3 -I' ile çalışır; betiğin klasörü yola kendiliğinden girmez.
+# The service runs with 'python3 -I', which does not add the script's folder to the path.
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-import puan
+import score
 try:
-    import eklenti        # isteğe bağlı: kur(), satirlar(gun), get(isleyici, yol, sorgu), post(isleyici, yol); yoksa atlanır
+    import plugin         # optional: setup(), note_lines(day), get(handler, path, query), post(handler, path); skipped if absent
 except ImportError:
-    eklenti = None
+    plugin = None
 
-HOME = os.path.expanduser('~')
-DATA = os.path.join(HOME, 'saglik')
+DATA = os.environ.get('HEALTH_DATA') or os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(DATA, 'veri.db')
-RAW = os.path.join(DATA, 'ham')
-
-AYAR = {'saat_dilimi': 'Europe/Istanbul', 'kasa': os.path.join(DATA, 'kasa'), 'not_yolu': 'notes/saglik',
-        'kalkis': '07:00', 'yas': 30, 'kaynak_not': None, 'kaynaklar': ['nl.appyhapps.healthsync']}
-if os.path.exists(os.path.join(DATA, 'ayar.json')):
-    with open(os.path.join(DATA, 'ayar.json')) as f:
+RAW = os.path.join(DATA, 'raw')
+AYAR = {'language': 'en', 'timezone': 'Europe/Istanbul', 'vault': os.path.join(DATA, 'vault'), 'notes_path': 'notes/health',
+        'wake_time': '07:00', 'age': 30, 'source_note': None, 'sources': ['nl.appyhapps.healthsync'], 'path': '/health'}
+if os.path.exists(os.path.join(DATA, 'config.json')):
+    with open(os.path.join(DATA, 'config.json')) as f:
         AYAR.update(json.load(f))
-TZ = ZoneInfo(AYAR['saat_dilimi'])
-NOT_YOLU = AYAR['not_yolu'].strip('/')      # kasa içindeki yol; notlar arası bağlantılarda da kullanılır
-NOTES = os.path.join(os.path.expanduser(AYAR['kasa']), NOT_YOLU)
-KALKIS = AYAR['kalkis']                     # hedef kalkış
-KEY = open(os.path.join(DATA, 'anahtar')).read().strip()
-PORT = int(os.environ.get('SAGLIK_PORT', '8787'))
+EN = AYAR['language'] != 'tr'
+TZ = ZoneInfo(AYAR['timezone'])
+NOT_YOLU = AYAR['notes_path'].strip('/')    # path inside the vault; also used in links between notes
+NOTES = os.path.join(os.path.expanduser(AYAR['vault']), NOT_YOLU)
+KALKIS = AYAR['wake_time']
+KOK = '/' + AYAR['path'].strip('/')         # URL prefix
+KEY = open(os.path.join(DATA, 'key')).read().strip()
+PORT = int(os.environ.get('HEALTH_PORT', '8787'))
 MAX_BODY = 20 * 1024 * 1024
 
-# Health Connect uyku evresi kodları (SleepSessionRecord.STAGE_TYPE_*) ve adları
+# Health Connect sleep stage codes (SleepSessionRecord.STAGE_TYPE_*) and the internal names used in the data and the API
 UYKU = {'0': 'bilinmiyor', '1': 'uyanık', '2': 'uyku', '3': 'yatak dışı', '4': 'hafif', '5': 'derin', '6': 'REM', '7': 'yatakta uyanık',
 'STAGE_TYPE_DEEP': 'derin', 'STAGE_TYPE_LIGHT': 'hafif', 'STAGE_TYPE_REM': 'REM',
         'STAGE_TYPE_AWAKE': 'uyanık', 'STAGE_TYPE_SLEEPING': 'uyku', 'STAGE_TYPE_OUT_OF_BED': 'yatak dışı',
         'STAGE_TYPE_AWAKE_IN_BED': 'yatakta uyanık', 'STAGE_TYPE_UNKNOWN': 'bilinmiyor'}
 
 
-# Yalnız ayar.json'daki kaynaklar (varsayılan: Health Sync) kabul edilir; aynı adımı iki uygulama yazarsa çift sayılmasın.
-# Elenenler sayılır: 'alici.py kaynaklar' başka bir saati bağlarken paket adını bulmaya yarar.
-# Kaynağı olmayan toplu (aggregate) kayıtlar süzülemez; onlar için telefonun kendi sağlık uygulamasının Health Connect yazma izni kapatılmalı.
-IZINLI_KAYNAK = set(AYAR['kaynaklar'])
+def T(tr, en):
+    return en if EN else tr
+
+
+def vir(x):
+    """Decimal separator for the note language."""
+    return x if EN else x.replace('.', ',')
+
+
+def bin_(x):
+    """Thousands separator for the note language."""
+    return x if EN else x.replace(',', '.')
+
+
+KELIME = {'hafif': 'light', 'orta': 'moderate', 'yüksek': 'high', 'çok yüksek': 'very high',
+          'Hazırsın': 'Ready', 'İyi': 'Good', 'Orta': 'Fair', 'Dinlenme günü': 'Rest day'}
+EVRE_EN = {'derin': 'deep', 'uyanık': 'awake', 'uyku': 'asleep', 'yatak dışı': 'out of bed', 'yatakta uyanık': 'awake in bed',
+           'bilinmiyor': 'unknown', 'hafif': 'light'}
+
+
+def sozcuk(x):
+    return KELIME.get(x, x) if EN else x
+
+
+def evre_adi(x):
+    return EVRE_EN.get(x, x) if EN else x
+
+
+# Only the source apps in config.json are accepted (default: Health Sync), so steps written by two apps are not counted twice.
+# Rejected ones are counted: 'receiver.py sources' helps find the package name when connecting another watch.
+# Totals without a source cannot be filtered; revoke the phone's own health app's Health Connect write permission for those.
+IZINLI_KAYNAK = set(AYAR['sources'])
 
 
 def db():
@@ -124,7 +152,9 @@ def isle(payload):
 def sure(sn):
     sn = int(round(sn))
     s, d = divmod(sn // 60, 60)
-    return f'{s} sa {d} dk' if s else f'{d} dk'
+    if s:
+        return T(f'{s} sa {d} dk', f'{s} h {d} min')
+    return T(f'{d} dk', f'{d} min')
 
 
 def ort(xs):
@@ -143,7 +173,7 @@ def seri(kayitlar, alan, ort_alan='avg'):
     return ort(degerler), min(minler), max(maksler)
 
 
-# Health Connect egzersiz türü kodları (ExerciseSessionRecord.EXERCISE_TYPE_*)
+# Health Connect exercise type codes (ExerciseSessionRecord.EXERCISE_TYPE_*)
 EGZERSIZ = {'0': 'other workout', '2': 'badminton', '5': 'basketball', '8': 'biking', '9': 'biking stationary',
             '13': 'calisthenics', '16': 'dancing', '25': 'elliptical', '33': 'guided breathing', '36': 'high intensity interval training',
             '37': 'hiking', '44': 'martial arts', '48': 'pilates', '53': 'rowing', '54': 'rowing machine', '56': 'running',
@@ -167,15 +197,15 @@ def gun_turleri(c, gun):
     turler = defaultdict(list)
     for tur, veri in c.execute('SELECT tur, veri FROM kayit WHERE gun = ?', (gun,)):
         turler[tur].append(json.loads(veri))
-    # Aynı gün için saatten ham kayıt (kaynaklı) varsa, kaynağı belirsiz günlük toplamı yok say: çift sayılmasın.
+    # If the watch sent raw records for the day, ignore daily totals without a source so nothing is counted twice.
     for tur, liste in turler.items():
         if any((r.get('metadata') or {}).get('data_origin') for r in liste):
             turler[tur] = [r for r in liste if (r.get('metadata') or {}).get('data_origin')]
         elif tur in ('steps', 'distance', 'active_calories', 'total_calories') and len(liste) > 1:
-            # Yalnız kaynaksız toplamlar varsa birbirinin üstüne binen pencerelerdir: en büyüğünü (en geniş aralığı) al.
+            # Totals without a source are overlapping windows: take the largest (widest) one.
             turler[tur] = [max(liste, key=lambda r: r.get('count') or r.get('meters') or r.get('calories') or 0)]
     if turler.get('sleep'):
-        # Gece yarısından önce başlayan uykunun ölçümleri önceki günün kayıtlarında durur.
+        # Samples of a sleep that began before midnight are stored under the previous day.
         dun = (datetime.fromisoformat(gun).date() - timedelta(days=1)).isoformat()
         for tur in GECE_TURLERI:
             turler['_dun_' + tur] = [json.loads(v) for (v,) in c.execute(
@@ -192,7 +222,7 @@ def uyku_araliklari(turler):
 
 
 def gece_olcum(turler, tur):
-    """Yalnız uyku sırasında alınan ölçümler; gündüz ölçümleri puanı gün içinde kaydırmasın."""
+    """Samples taken during sleep only, so daytime samples do not move the score."""
     araliklar, olcum = uyku_araliklari(turler), {}
     for r in turler[tur] + turler.get('_dun_' + tur, []):
         t, v = zaman(r.get('time')), r.get(GECE_TURLERI[tur])
@@ -202,7 +232,7 @@ def gece_olcum(turler, tur):
 
 
 def ana_uyku(turler):
-    """Gecenin asıl uykusu: arası 90 dakikadan kısa parçalar tek uyku sayılır, en uzunu seçilir."""
+    """The main sleep of the night: pieces less than 90 minutes apart count as one; the longest is chosen."""
     bloklar = []
     for a, b in uyku_araliklari(turler):
         if bloklar and a - bloklar[-1][1] <= timedelta(minutes=90):
@@ -242,7 +272,7 @@ def gun_ozeti(turler, gun):
                 evre[UYKU.get(str(e.get('stage')), 'diger')] += round(e.get('duration_seconds', 0) / 60)
         if evre:
             o['uyku_evre'] = dict(evre)
-            # Oturum süresi yatakta uyanık geçen dakikaları da içerir; uyku süresinden düşülür.
+            # The session length includes minutes awake in bed; they are subtracted from sleep time.
             o['uyku_dk'] -= sum(evre.get(k, 0) for k in ('uyanık', 'yatakta uyanık', 'yatak dışı'))
         hrv_g, nabiz_g = gece_olcum(turler, 'heart_rate_variability'), gece_olcum(turler, 'heart_rate')
         sic_g = sorted(v for v in gece_olcum(turler, 'body_temperature') if 28 <= v <= 42)
@@ -279,9 +309,9 @@ def gun_ozeti(turler, gun):
         o['kat'] = round(sum(r.get('floors', 0) for r in turler['floors_climbed']))
     if turler['weight']:
         o['kilo'] = turler['weight'][-1].get('kilograms')
-    # Aktif dakika (sarı halka): nabız, dinlenme ile maksimum arasındaki farkın %40'ını geçtiği uyanık dakikalar
-    # (Fitbit'in 'fat burn' eşiği, Karvonen yöntemi); kayıtlı antrenman süresi daha uzunsa o kullanılır.
-    maks = 208 - 0.7 * AYAR['yas']
+    # Active minutes: awake minutes with heart rate above 40% of the range between resting and maximum
+    # (Fitbit's 'fat burn' threshold, Karvonen method); the logged workout time is used if it is longer.
+    maks = 208 - 0.7 * AYAR['age']
     dinlenme = o.get('dinlenme') or (o.get('nabiz_min', 60) + 5)
     esik = dinlenme + 0.4 * (maks - dinlenme)
     uyku_bas = zaman(o.get('uyku_bas')) if o.get('uyku_bas') else None
@@ -313,16 +343,16 @@ def gun_ozeti(turler, gun):
 
 
 def kaynaklari_yaz():
-    """Hangi uygulamadan hangi veri türü geliyor: kabul edilenler ve elenenler."""
+    """Which app sends which data types: accepted and rejected."""
     c = db()
     alinan = defaultdict(set)
     for tur, veri in c.execute('SELECT tur, veri FROM kayit'):
         k = (json.loads(veri).get('metadata') or {}).get('data_origin')
-        alinan[k or '(kaynağı belirsiz)'].add(tur)
-    print('Alınan:')
+        alinan[k or '(no source)'].add(tur)
+    print('Accepted:')
     for k in sorted(alinan):
         print(f"  {k}: {', '.join(sorted(alinan[k]))}")
-    print("Elenen (almak için ayar.json içindeki 'kaynaklar' listesine ekle):")
+    print("Rejected (to accept one, add it to 'sources' in config.json):")
     elenen = defaultdict(list)
     for k, tur in c.execute('SELECT kaynak, tur FROM elenen ORDER BY kaynak, tur'):
         elenen[k].append(tur)
@@ -337,13 +367,13 @@ def ozetler(c, bitis, n):
 
 
 def etiketler(c):
-    """Geri bildirimler, o günün puan bileşenleriyle: [(gun, kaynak, deger, bilesen_json)]."""
+    """Feedback with that day's score components: [(day, source, value, components_json)]."""
     return [tuple(r) for r in c.execute(
         'SELECT g.gun, g.kaynak, g.deger, p.bilesen FROM geri g JOIN puan_gun p ON p.gun = g.gun ORDER BY g.gun, g.kaynak')]
 
 
 def puanla(c, o, onceki, et=None):
-    puan.puanla(o, onceki, puan.model(etiketler(c) if et is None else et, o['gun']))
+    score.puanla(o, onceki, score.model(etiketler(c) if et is None else et, o['gun']))
     g = dict(c.execute('SELECT kaynak, deger FROM geri WHERE gun = ?', (o['gun'],)))
     if g:
         o['geri'] = g
@@ -351,12 +381,13 @@ def puanla(c, o, onceki, et=None):
 
 
 def geri_kaydet(gun, kaynak, deger):
-    """Kullanıcının hissi (1-5) ya da Huawei puanı (0-100). Hatalı girdi ValueError verir."""
-    if kaynak not in puan.KAYNAKLAR or isinstance(deger, bool) or not isinstance(deger, int):
-        raise ValueError('kaynak ya da değer')
-    alt, ust = puan.KAYNAKLAR[kaynak]
+    """How the user feels (1-5) or the Huawei score (0-100). Bad input raises ValueError."""
+    kaynak = 'his' if kaynak == 'feeling' else kaynak
+    if kaynak not in score.KAYNAKLAR or isinstance(deger, bool) or not isinstance(deger, int):
+        raise ValueError('source or value')
+    alt, ust = score.KAYNAKLAR[kaynak]
     if not alt <= deger <= ust or not isinstance(gun, str) or datetime.strptime(gun, '%Y-%m-%d').date() > datetime.now(TZ).date():
-        raise ValueError('aralık dışı')
+        raise ValueError('out of range')
     c = db()
     with c:
         c.execute('INSERT OR REPLACE INTO geri VALUES (?, ?, ?, ?)', (gun, kaynak, deger, datetime.now(TZ).isoformat()))
@@ -378,7 +409,7 @@ def ozet(gun_sayisi):
     return {'olusturma': datetime.now(TZ).isoformat(), 'kayit_var': son is not None, 'gunler': gunler}
 
 
-GUN_ADI = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar']
+GUN_ADI = T(['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'], ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'])
 
 
 def hafta_gunleri(gun):
@@ -388,17 +419,17 @@ def hafta_gunleri(gun):
 
 
 def bicim_sayi(n):
-    return f'{int(n):,}'.replace(',', '.')
+    return bin_(f'{int(n):,}')
 
 
 def puan_hucreleri(o):
     h, k = o.get('hazirlik'), o.get('skor') or {}
     y = k.get('yuk')
     return ' | '.join([str(h['puan']) if h else '–', str(k['uyku']) if k.get('uyku') is not None else '–',
-                       str(y).replace('.', ',') if y is not None else '–'])
+                       vir(str(y)) if y is not None else '–'])
 
 
-DURUM_BASLIK = """---
+DURUM_BASLIK = T("""---
 {
   "kind": "fact",
   "title": "Sağlık durumu (güncel puanlar)",
@@ -408,20 +439,32 @@ DURUM_BASLIK = """---
   "aliases": ["bugün nasılım", "toparlanma", "hazırlık puanı", "uyku borcu", "uykum nasıl", "yorgunum", "bugün spora gideyim mi", "antrenman yapayım mı", "kaçta yatayım", "sağlık puanım"]
 }
 ---
-"""
+""", """---
+{
+  "kind": "fact",
+  "title": "Health status (current scores)",
+  "project": "health",
+  "status": "active",
+  "visibility": "internal",
+  "aliases": ["how am I doing today", "recovery", "readiness score", "sleep debt", "how is my sleep", "I'm tired", "should I go to the gym today", "should I work out", "when should I go to bed", "my health score"]
+}
+---
+""")
 
 
 def ogrenme_yazisi(m):
-    vir = lambda x: str(x).replace('.', ',')
     if m['etkin']:
-        return f"{m['geri_gun']} günlük geri bildirimle ağırlıklar sana göre ayarlı; görmediği günlerde ortalama sapma {vir(m['hata_once'])} puandan {vir(m['hata_sonra'])} puana indi."
+        return T(f"{m['geri_gun']} günlük geri bildirimle ağırlıklar sana göre ayarlı; görmediği günlerde ortalama sapma {vir(m['hata_once'])} puandan {vir(m['hata_sonra'])} puana indi.",
+                 f"With {m['geri_gun']} days of feedback, the weights are tuned to you; on unseen days the average error dropped from {vir(m['hata_once'])} to {vir(m['hata_sonra'])} points.")
     if m['geri_gun'] < m['gerek_gun']:
-        return f"{m['geri_gun']}/{m['gerek_gun']} günlük geri bildirim var; o sayıya kadar başlangıç ağırlıkları geçerli. Kaynak: Mac kartındaki \"Bugün nasılsın?\" (1–5) ya da Huawei puanı."
-    return f"{m['geri_gun']} günlük geri bildirim var ama ağırlık değiştirmek henüz daha iyi tahmin vermiyor; başlangıç ağırlıkları geçerli."
+        return T(f"{m['geri_gun']}/{m['gerek_gun']} günlük geri bildirim var; o sayıya kadar başlangıç ağırlıkları geçerli. Kaynak: Mac kartındaki \"Bugün nasılsın?\" (1–5) ya da Huawei puanı.",
+                 f"{m['geri_gun']}/{m['gerek_gun']} days of feedback collected; initial weights apply until then. Source: Mac card \"How are you feeling today?\" (1–5) or Huawei score.")
+    return T(f"{m['geri_gun']} günlük geri bildirim var ama ağırlık değiştirmek henüz daha iyi tahmin vermiyor; başlangıç ağırlıkları geçerli.",
+             f"{m['geri_gun']} days of feedback collected, but adjusting the weights does not yet give better predictions; initial weights apply.")
 
 
 def durum_yaz():
-    """İkinci beynin güne dair konuşurken okuduğu tek sayfa: son puanlar, borç, bu gecenin hedefi, 7 günlük gidiş."""
+    """Single page read by the second brain when talking about the day: latest scores, debt, tonight's target, 7-day trend."""
     c = db()
     tum = ozetler(c, datetime.now(TZ).date(), 44)
     et = etiketler(c)
@@ -434,40 +477,46 @@ def durum_yaz():
     if not son:
         return
     h, k = son['hazirlik'], son['skor']
-    s = [f'# Sağlık durumu · {son["gun"]}', '',
-         '> Sunucu her yeni saat verisinde yeniden yazar; elle düzenleme. Tıbbi ölçüm değil, kendi ortalamana göre yön göstergesi.', '']
+    s = [T(f'# Sağlık durumu · {son["gun"]}', f'# Health status · {son["gun"]}'), '',
+         T('> Sunucu her yeni saat verisinde yeniden yazar; elle düzenleme. Tıbbi ölçüm değil, kendi ortalamana göre yön göstergesi.',
+           '> The server rewrites this on every new watch sync; do not edit manually. Not a medical measurement, just a directional guide against your own average.'), '']
     if son is not bugun:
-        s += [f'- **Dikkat:** bugünün ({bugun["gun"]}) uyku verisi henüz yok; aşağıdaki toparlanma ve uyku {son["gun"]} gününe ait.', '']
-    s += ['## Puanlar', f'- Toparlanma: **{h["puan"]} / 100 · {h["durum"]}**']
+        s += [T(f'- **Dikkat:** bugünün ({bugun["gun"]}) uyku verisi henüz yok; aşağıdaki toparlanma ve uyku {son["gun"]} gününe ait.',
+                f"- **Note:** today's ({bugun['gun']}) sleep data is not in yet; recovery and sleep below are from {son['gun']}."), '']
+    s += [T('## Puanlar', '## Scores'), T(f'- Toparlanma: **{h["puan"]} / 100 · {h["durum"]}**', f'- Recovery: **{h["puan"]} / 100 · {sozcuk(h["durum"])}**')]
     if k.get('uyku') is not None:
-        s.append(f'- Uyku: **{k["uyku"]} / 100** ({sure(son["uyku_dk"] * 60)} uyku, ihtiyaç {sure(k["ihtiyac_dk"] * 60)})')
+        s.append(T(f'- Uyku: **{k["uyku"]} / 100** ({sure(son["uyku_dk"] * 60)} uyku, ihtiyaç {sure(k["ihtiyac_dk"] * 60)})',
+                   f'- Sleep: **{k["uyku"]} / 100** ({sure(son["uyku_dk"] * 60)} sleep, need {sure(k["ihtiyac_dk"] * 60)})'))
     y = (bugun.get('skor') or {}).get('yuk')
     if y is not None:
-        s.append(f'- Bugünkü yük: **{y} / 21** ({puan.yuk_adi(y)}; kaloriden tahmin, saatte başlatılmayan ağırlık antrenmanını eksik gösterir)'.replace('.', ','))
+        s.append(vir(T(f'- Bugünkü yük: **{y} / 21** ({score.yuk_adi(y)}; kaloriden tahmin, saatte başlatılmayan ağırlık antrenmanını eksik gösterir)',
+                       f"- Today's strain: **{y} / 21** ({sozcuk(score.yuk_adi(y))}; estimated from calories, undercounts strength workouts not started on the watch)")))
     b = h['bilesen']
-    ad = {'hrv': 'gece HRV', 'dinlenme': 'gece nabzı', 'sicaklik': 'gece sıcaklığı', 'uyku': 'uyku süresi', 'kalite': 'uyku kalitesi', 'yuk': 'önceki günün yükü'}
+    ad = {'hrv': T('gece HRV', 'night HRV'), 'dinlenme': T('gece nabzı', 'night heart rate'), 'sicaklik': T('gece sıcaklığı', 'night temperature'), 'uyku': T('uyku süresi', 'sleep duration'), 'kalite': T('uyku kalitesi', 'sleep quality'), 'yuk': T('önceki günün yükü', "previous day's strain")}
     dusuk = [ad[x] for x in sorted(b, key=b.get) if b[x] < 50]
-    s.append('- Puanı aşağı çeken: ' + (', '.join(dusuk) if dusuk else 'belirgin bir şey yok'))
+    s.append(T('- Puanı aşağı çeken: ', '- Dragging the score down: ') + (', '.join(dusuk) if dusuk else T('belirgin bir şey yok', 'nothing notable')))
 
     if b.get('sicaklik', 100) < 40 and b.get('dinlenme', 100) < 40:
-        s.append('- Gece sıcaklığın ve gece nabzın birlikte kendi ortalamanın belirgin üstünde; bugün yüklenme, nasıl hissettiğine bak.')
-    s.append('- Öğrenme: ' + ogrenme_yazisi(h['ogrenme']))
+        s.append(T('- Gece sıcaklığın ve gece nabzın birlikte kendi ortalamanın belirgin üstünde; bugün yüklenme, nasıl hissettiğine bak.',
+                   '- Both your night temperature and night heart rate are clearly above your average; take it easy today and check how you feel.'))
+    s.append(T('- Öğrenme: ', '- Learning: ') + ogrenme_yazisi(h['ogrenme']))
 
     p = h['puan']
-    hedef = 'yüksek yük kaldırır (12–16)' if p >= 80 else 'orta yük (8–12)' if p >= 65 else 'hafif–orta yük (5–9); ağırlıkta rekor deneme' if p >= 45 else 'hafif gün (5 altı); yürüyüş yeter'
-    s += ['', '## Ne yapmalı', f'- Önerilen yük: {hedef}.']
-    gerek = puan.ihtiyac(gunler, y)
+    hedef = T('yüksek yük kaldırır (12–16)', 'can handle high strain (12–16)') if p >= 80 else T('orta yük (8–12)', 'moderate strain (8–12)') if p >= 65 else T('hafif–orta yük (5–9); ağırlıkta rekor deneme', 'light–moderate strain (5–9); skip lifting PRs') if p >= 45 else T('hafif gün (5 altı); yürüyüş yeter', 'light day (under 5); a walk is enough')
+    s += ['', T('## Ne yapmalı', '## What to do'), T(f'- Önerilen yük: {hedef}.', f'- Suggested strain: {hedef}.')]
+    gerek = score.ihtiyac(gunler, y)
     kalk = int(KALKIS[:2]) * 60 + int(KALKIS[3:])
     def saat(dk):
         return f'{dk % 1440 // 60:02d}:{dk % 60:02d}'
-    s.append(f'- Uyku borcu (son {puan.BORC_GECE} gece): **{sure(puan.borc(gunler) * 60)}**. Sıradaki gece ihtiyaç {sure(gerek * 60)}: {KALKIS} kalkış için {saat(kalk - gerek)}\'te uyumuş olmak gerekir; 7,5 saat için en geç {saat(kalk - 450)}.')
+    s.append(T(f'- Uyku borcu (son {score.BORC_GECE} gece): **{sure(score.borc(gunler) * 60)}**. Sıradaki gece ihtiyaç {sure(gerek * 60)}: {KALKIS} kalkış için {saat(kalk - gerek)}\'te uyumuş olmak gerekir; 7,5 saat için en geç {saat(kalk - 450)}.',
+               f'- Sleep debt (last {score.BORC_GECE} nights): **{sure(score.borc(gunler) * 60)}**. Next night need {sure(gerek * 60)}: for a {KALKIS} wake-up, be asleep by {saat(kalk - gerek)}; for 7.5 hours, by {saat(kalk - 450)} at the latest.'))
 
-    s += ['', '## Son 7 gün', '', '| Gün | Toparlanma | Uyku puanı | Yük | Uyku | Yatış | Gece HRV |', '|---|---|---|---|---|---|---|']
+    s += ['', T('## Son 7 gün', '## Last 7 days'), '', T('| Gün | Toparlanma | Uyku puanı | Yük | Uyku | Yatış | Gece HRV |', '| Day | Recovery | Sleep score | Strain | Sleep | Bedtime | Night HRV |'), '|---|---|---|---|---|---|---|']
     for o in gunler[-7:]:
         yatis = o['uyku_bas'][11:16] if o.get('uyku_bas') else '–'
         s.append(f'| [[{NOT_YOLU}/{o["gun"]}\\|{o["gun"][5:]}]] | {puan_hucreleri(o)} | {sure(o["uyku_dk"] * 60) if o.get("uyku_dk") else "–"} | {yatis} | {str(round(o["hrv_gece"])) + " ms" if o.get("hrv_gece") else "–"} |')
-    s += ['', f'Hesap ve sınırlar: [[{AYAR["kaynak_not"]}]]'] if AYAR['kaynak_not'] else []
-    s += ['', f'_Son güncelleme: {datetime.now(TZ):%Y-%m-%d %H:%M}_']
+    s += ['', T(f'Hesap ve sınırlar: [[{AYAR["source_note"]}]]', f'Method and limits: [[{AYAR["source_note"]}]]')] if AYAR['source_note'] else []
+    s += ['', T(f'_Son güncelleme: {datetime.now(TZ):%Y-%m-%d %H:%M}_', f'_Last updated: {datetime.now(TZ):%Y-%m-%d %H:%M}_')]
     yol = os.path.join(NOTES, 'durum.md')
     with open(yol + '.tmp', 'w') as f:
         f.write(DURUM_BASLIK + '\n'.join(s) + '\n')
@@ -501,54 +550,71 @@ def hafta_yaz(gun):
     ant = [a for o in bu for a in (o.get('antrenman') or [])]
     ant_dk = sum(a.get('dk') or 0 for a in ant)
 
-    s = [f'# Sağlık haftası · {yil}-W{hf:02d} ({gunler[0]} – {hafta_gunleri(gun)[-1]})', '',
-         '> Sunucu her yeni veride otomatik yeniden yazar; elle düzenleme. Günlük ayrıntılar aşağıdaki gün notlarında.', '']
+    s = [T(f'# Sağlık haftası · {yil}-W{hf:02d} ({gunler[0]} – {hafta_gunleri(gun)[-1]})',
+           f'# Health week · {yil}-W{hf:02d} ({gunler[0]} – {hafta_gunleri(gun)[-1]})'), '',
+         T('> Sunucu her yeni veride otomatik yeniden yazar; elle düzenleme. Günlük ayrıntılar aşağıdaki gün notlarında.',
+           '> The server rewrites this automatically on every new sync; do not edit manually. Daily details are in the daily notes below.'), '']
 
-    s.append('## Özet')
+    s.append(T('## Özet', '## Summary'))
     if not tam:
-        s.append('- Hafta bugün başladı; adım karşılaştırmaları gün bitince görünecek. Geçen haftanın tam raporu bir önceki hafta notunda.')
+        s.append(T('- Hafta bugün başladı; adım karşılaştırmaları gün bitince görünecek. Geçen haftanın tam raporu bir önceki hafta notunda.',
+                   "- The week started today; step comparisons will appear after the day ends. Last week's full report is in the previous week's note."))
     if adim:
-        satir = f'- Adım: toplam **{bicim_sayi(sum(adim))}**, günlük ortalama **{bicim_sayi(sum(adim) / len(adim))}**'
+        satir = T(f'- Adım: toplam **{bicim_sayi(sum(adim))}**, günlük ortalama **{bicim_sayi(sum(adim) / len(adim))}**',
+                  f'- Steps: total **{bicim_sayi(sum(adim))}**, daily average **{bicim_sayi(sum(adim) / len(adim))}**')
         if adim_g:
             fark = (sum(adim) / len(adim) - sum(adim_g) / len(adim_g)) / max(sum(adim_g) / len(adim_g), 1) * 100
-            satir += f' (geçen haftaya göre {fark:+.0f}%)'
+            satir += T(f' (geçen haftaya göre {fark:+.0f}%)', f' ({fark:+.0f}% vs last week)')
         s.append(satir)
-        s.append(f'- 10.000 adımı geçen gün: {sum(1 for a in adim if a >= 10000)} / {len(adim)} tamamlanan gün')
+        s.append(T(f'- 10.000 adımı geçen gün: {sum(1 for a in adim if a >= 10000)} / {len(adim)} tamamlanan gün',
+                   f'- Days over 10,000 steps: {sum(1 for a in adim if a >= 10000)} / {len(adim)} completed days'))
     if uyku:
-        satir = f'- Uyku: gecelik ortalama **{sure(sum(uyku) / len(uyku) * 60)}**, en kısa {sure(min(uyku) * 60)}, en uzun {sure(max(uyku) * 60)}'
+        satir = T(f'- Uyku: gecelik ortalama **{sure(sum(uyku) / len(uyku) * 60)}**, en kısa {sure(min(uyku) * 60)}, en uzun {sure(max(uyku) * 60)}',
+                  f'- Sleep: nightly average **{sure(sum(uyku) / len(uyku) * 60)}**, shortest {sure(min(uyku) * 60)}, longest {sure(max(uyku) * 60)}')
         if uyku_g:
-            satir += f' (geçen hafta ort. {sure(sum(uyku_g) / len(uyku_g) * 60)})'
+            satir += T(f' (geçen hafta ort. {sure(sum(uyku_g) / len(uyku_g) * 60)})',
+                       f' (last week avg. {sure(sum(uyku_g) / len(uyku_g) * 60)})')
         s.append(satir)
         borc = sum(max(480 - u, 0) for u in uyku)
         if borc:
-            s.append(f'- 8 saat hedefe göre haftalık uyku açığı: {sure(borc * 60)}')
+            s.append(T(f'- 8 saat hedefe göre haftalık uyku açığı: {sure(borc * 60)}',
+                       f'- Weekly sleep shortfall vs 8-hour target: {sure(borc * 60)}'))
     if dinl:
-        satir = f'- Dinlenme nabzı: ortalama **{sum(dinl) / len(dinl):.0f} bpm**'
+        satir = T(f'- Dinlenme nabzı: ortalama **{sum(dinl) / len(dinl):.0f} bpm**',
+                  f'- Resting heart rate: average **{sum(dinl) / len(dinl):.0f} bpm**')
         if dinl_g:
-            satir += f' (geçen hafta {sum(dinl_g) / len(dinl_g):.0f})'
+            satir += T(f' (geçen hafta {sum(dinl_g) / len(dinl_g):.0f})',
+                       f' (last week {sum(dinl_g) / len(dinl_g):.0f})')
         s.append(satir)
     if hrv:
-        s.append(f'- HRV: ortalama {sum(hrv) / len(hrv):.0f} ms')
+        s.append(T(f'- HRV: ortalama {sum(hrv) / len(hrv):.0f} ms',
+                   f'- HRV: average {sum(hrv) / len(hrv):.0f} ms'))
     top = [o['hazirlik']['puan'] for o in bu if o.get('hazirlik')]
     if top:
-        s.append(f'- Toparlanma: ortalama **{sum(top) / len(top):.0f} / 100**, en düşük {min(top)}, en yüksek {max(top)}')
+        s.append(T(f'- Toparlanma: ortalama **{sum(top) / len(top):.0f} / 100**, en düşük {min(top)}, en yüksek {max(top)}',
+                   f'- Recovery: average **{sum(top) / len(top):.0f} / 100**, lowest {min(top)}, highest {max(top)}'))
     if spo2:
-        s.append(f'- Kan oksijeni: ortalama %{sum(spo2) / len(spo2):.0f}')
+        s.append(T(f'- Kan oksijeni: ortalama %{sum(spo2) / len(spo2):.0f}',
+                   f'- Blood oxygen: average {sum(spo2) / len(spo2):.0f}%'))
     saat_var = any(o.get('uyku_dk') or o.get('nabiz_ort') for o in bu + gecen)
     if saat_var:
-        s.append(f'- Antrenman: {len(ant)} seans, toplam {ant_dk} dk (DSÖ önerisi haftada 150 dk)')
+        s.append(T(f'- Antrenman: {len(ant)} seans, toplam {ant_dk} dk (DSÖ önerisi haftada 150 dk)',
+                   f'- Workouts: {len(ant)} sessions, total {ant_dk} min (WHO recommends 150 min/week)'))
     else:
-        s.append('- Uyku, nabız ve antrenman saat bağlanınca eklenecek; şimdilik yalnız telefon adımları var.')
+        s.append(T('- Uyku, nabız ve antrenman saat bağlanınca eklenecek; şimdilik yalnız telefon adımları var.',
+                   '- Sleep, heart rate, and workouts will appear once a watch is connected; only phone steps are available for now.'))
     s.append('')
 
     gozlem = []
     if len(adim) >= 2:
         en = max((o for o in tam if o.get('adim') is not None), key=lambda o: o['adim'])
         dus = min((o for o in tam if o.get('adim') is not None), key=lambda o: o['adim'])
-        gozlem.append(f'En hareketli gün {GUN_ADI[datetime.fromisoformat(en["gun"]).weekday()]} ({bicim_sayi(en["adim"])} adım), en durgun gün {GUN_ADI[datetime.fromisoformat(dus["gun"]).weekday()]} ({bicim_sayi(dus["adim"])}).')
+        gozlem.append(T(f'En hareketli gün {GUN_ADI[datetime.fromisoformat(en["gun"]).weekday()]} ({bicim_sayi(en["adim"])} adım), en durgun gün {GUN_ADI[datetime.fromisoformat(dus["gun"]).weekday()]} ({bicim_sayi(dus["adim"])}).',
+                        f'Most active day was {GUN_ADI[datetime.fromisoformat(en["gun"]).weekday()]} ({bicim_sayi(en["adim"])} steps), least active was {GUN_ADI[datetime.fromisoformat(dus["gun"]).weekday()]} ({bicim_sayi(dus["adim"])}).'))
     if uyku and len(uyku) >= 3:
         if sum(uyku) / len(uyku) < 420:
-            gozlem.append('Ortalama uyku 7 saatin altında; önümüzdeki hafta yatışı 30–45 dakika öne çekmek dikkat ve hafıza için en büyük kazanç olur.')
+            gozlem.append(T('Ortalama uyku 7 saatin altında; önümüzdeki hafta yatışı 30–45 dakika öne çekmek dikkat ve hafıza için en büyük kazanç olur.',
+                            'Average sleep is under 7 hours; moving bedtime 30–45 minutes earlier next week is the biggest win for focus and memory.'))
         bas = []
         for o in bu:
             if o.get('uyku_bas'):
@@ -556,28 +622,33 @@ def hafta_yaz(gun):
                 h = t.hour + t.minute / 60
                 bas.append(h + 24 if h < 12 else h)
         if len(bas) >= 3 and max(bas) - min(bas) >= 2:
-            gozlem.append(f'Yatış saati hafta içinde {sure((max(bas) - min(bas)) * 3600)} oynadı; sabit saat uykuya dalmayı hızlandırır.')
+            gozlem.append(T(f'Yatış saati hafta içinde {sure((max(bas) - min(bas)) * 3600)} oynadı; sabit saat uykuya dalmayı hızlandırır.',
+                            f'Bedtime shifted by {sure((max(bas) - min(bas)) * 3600)} during the week; a consistent bedtime helps you fall asleep faster.'))
     if dinl and dinl_g and sum(dinl) / len(dinl) - sum(dinl_g) / len(dinl_g) >= 3:
-        gozlem.append('Dinlenme nabzı geçen haftaya göre yükseldi: yorgunluk, stres ya da az uyku işareti olabilir; bu hafta 1–2 hafif gün ekle.')
+        gozlem.append(T('Dinlenme nabzı geçen haftaya göre yükseldi: yorgunluk, stres ya da az uyku işareti olabilir; bu hafta 1–2 hafif gün ekle.',
+                        'Resting heart rate rose vs last week: this may signal fatigue, stress, or short sleep; add 1–2 light days this week.'))
     elif dinl and dinl_g and sum(dinl) / len(dinl) - sum(dinl_g) / len(dinl_g) <= -3:
-        gozlem.append('Dinlenme nabzı geçen haftaya göre düştü: kondisyon için iyi işaret.')
+        gozlem.append(T('Dinlenme nabzı geçen haftaya göre düştü: kondisyon için iyi işaret.',
+                        'Resting heart rate dropped vs last week: a good sign for fitness.'))
     if not tam or not saat_var:
         pass
     elif ant_dk < 150:
-        gozlem.append(f'Haftalık hareket önerisine {150 - ant_dk} dk eksik; 30 dakikalık tempolu yürüyüşler de sayılır.')
+        gozlem.append(T(f'Haftalık hareket önerisine {150 - ant_dk} dk eksik; 30 dakikalık tempolu yürüyüşler de sayılır.',
+                        f'{150 - ant_dk} min short of the weekly activity guideline; 30-minute brisk walks count too.'))
     else:
-        gozlem.append('Haftalık 150 dakika hareket hedefi tamam.')
+        gozlem.append(T('Haftalık 150 dakika hareket hedefi tamam.',
+                        'Weekly 150-minute activity goal reached.'))
     if gozlem:
-        s += ['## Gözlemler'] + [f'- {g}' for g in gozlem] + ['']
+        s += [T('## Gözlemler', '## Observations')] + [f'- {g}' for g in gozlem] + ['']
 
-    s += ['## Günler', '', '| Gün | Toparlanma | Uyku puanı | Yük | Adım | Uyku | Dinlenme | Antrenman |', '|---|---|---|---|---|---|---|---|']
+    s += [T('## Günler', '## Days'), '', T('| Gün | Toparlanma | Uyku puanı | Yük | Adım | Uyku | Dinlenme | Antrenman |', '| Day | Recovery | Sleep score | Strain | Steps | Sleep | Resting HR | Workout |'), '|---|---|---|---|---|---|---|---|']
     for o in bu:
         ad = GUN_ADI[datetime.fromisoformat(o['gun']).weekday()]
         dk = sum(a.get('dk') or 0 for a in (o.get('antrenman') or []))
         s.append(f'| [[{NOT_YOLU}/{o["gun"]}\\|{ad}]] | {puan_hucreleri(o)} | {bicim_sayi(o["adim"]) if o.get("adim") is not None else "–"} | '
                  f'{sure(o["uyku_dk"] * 60) if o.get("uyku_dk") else "–"} | {str(o["dinlenme"]) + " bpm" if o.get("dinlenme") else "–"} | '
-                 f'{str(dk) + " dk" if dk else "–"} |')
-    s += ['', f'_Son güncelleme: {datetime.now(TZ):%Y-%m-%d %H:%M}_']
+                 f'{str(dk) + T(" dk", " min") if dk else "–"} |')
+    s += ['', T(f'_Son güncelleme: {datetime.now(TZ):%Y-%m-%d %H:%M}_', f'_Last updated: {datetime.now(TZ):%Y-%m-%d %H:%M}_')]
     os.makedirs(NOTES, exist_ok=True)
     gecici = yol + '.tmp'
     with open(gecici, 'w') as f:
@@ -596,13 +667,14 @@ def not_yaz(gun):
             os.remove(yol)
         return
 
-    s = [f'# Sağlık · {gun}', '',
-         '> Saatten otomatik gelir (Huawei Health → Health Connect → HC Webhook → sunucu). Elle düzenleme; her eşitlemede yeniden yazılır.', '']
+    s = [T(f'# Sağlık · {gun}', f'# Health · {gun}'), '',
+         T('> Saatten otomatik gelir (Huawei Health → Health Connect → HC Webhook → sunucu). Elle düzenleme; her eşitlemede yeniden yazılır.',
+           '> Synced automatically from the watch (Huawei Health → Health Connect → HC Webhook → server). Do not edit manually; rewritten on every sync.'), '']
 
     c2 = db()
     tum = ozetler(c2, datetime.fromisoformat(gun).date(), 31)
-    x = puan.bilesenler(tum[-1], tum[:-1])
-    with c2:   # öğrenmenin girdisi: günün ağırlıksız bileşenleri
+    x = score.bilesenler(tum[-1], tum[:-1])
+    with c2:   # input to learning: unweighted components for the day
         if x:
             c2.execute('INSERT OR REPLACE INTO puan_gun VALUES (?, ?)', (gun, json.dumps(x, sort_keys=True)))
         else:
@@ -611,93 +683,95 @@ def not_yaz(gun):
     c2.close()
     h, sk = tum[-1].get('hazirlik'), tum[-1].get('skor')
     if h:
-        ad = {'hrv': 'gece HRV', 'dinlenme': 'gece nabzı', 'sicaklik': 'gece sıcaklığı', 'uyku': 'uyku süresi', 'kalite': 'uyku kalitesi', 'yuk': 'dünkü yük'}
-        s += ['## Puanlar', f"- Toparlanma: **{h['puan']} / 100 · {h['durum']}**",
-              '- Toparlanma bileşenleri: ' + ', '.join(f"{ad[k]} {v}" for k, v in h['bilesen'].items())]
-        if h['kalibre_gun'] < puan.TABAN_GUN:
-            s.append(f"- Gece HRV'si, nabzı ve sıcaklığı için kişisel taban oluşuyor ({h['kalibre_gun']}/{puan.TABAN_GUN} gün); o zamana dek skor yalnız uykuya ve yüke dayanıyor.")
+        ad = {'hrv': T('gece HRV', 'night HRV'), 'dinlenme': T('gece nabzı', 'night heart rate'), 'sicaklik': T('gece sıcaklığı', 'night temperature'), 'uyku': T('uyku süresi', 'sleep duration'), 'kalite': T('uyku kalitesi', 'sleep quality'), 'yuk': T('dünkü yük', "yesterday's strain")}
+        s += [T('## Puanlar', '## Scores'), T(f"- Toparlanma: **{h['puan']} / 100 · {h['durum']}**", f"- Recovery: **{h['puan']} / 100 · {sozcuk(h['durum'])}**"),
+              T('- Toparlanma bileşenleri: ', '- Recovery components: ') + ', '.join(f"{ad[k]} {v}" for k, v in h['bilesen'].items())]
+        if h['kalibre_gun'] < score.TABAN_GUN:
+            s.append(T(f"- Gece HRV'si, nabzı ve sıcaklığı için kişisel taban oluşuyor ({h['kalibre_gun']}/{score.TABAN_GUN} gün); o zamana dek skor yalnız uykuya ve yüke dayanıyor.",
+                       f"- Building personal baseline for night HRV, heart rate, and temperature ({h['kalibre_gun']}/{score.TABAN_GUN} days); until then the score relies only on sleep and strain."))
     if sk and sk['uyku'] is not None:
-        s.append(f"- Uyku: **{sk['uyku']} / 100** ({sure(tum[-1]['uyku_dk'] * 60)} uyku, ihtiyaç {sure(sk['ihtiyac_dk'] * 60)}); uyku borcu {sure(sk['borc_dk'] * 60)}")
+        s.append(T(f"- Uyku: **{sk['uyku']} / 100** ({sure(tum[-1]['uyku_dk'] * 60)} uyku, ihtiyaç {sure(sk['ihtiyac_dk'] * 60)}); uyku borcu {sure(sk['borc_dk'] * 60)}",
+                   f"- Sleep: **{sk['uyku']} / 100** ({sure(tum[-1]['uyku_dk'] * 60)} sleep, need {sure(sk['ihtiyac_dk'] * 60)}); sleep debt {sure(sk['borc_dk'] * 60)}"))
     if sk and sk['yuk'] is not None:
-        s += ([] if h else ['## Puanlar']) + [f"- Yük: **{sk['yuk']} / 21** ({puan.yuk_adi(sk['yuk'])}, aktif kaloriden tahmin)".replace('.', ',')]
+        s += ([] if h else [T('## Puanlar', '## Scores')]) + [vir(T(f"- Yük: **{sk['yuk']} / 21** ({score.yuk_adi(sk['yuk'])}, aktif kaloriden tahmin)", f"- Strain: **{sk['yuk']} / 21** ({sozcuk(score.yuk_adi(sk['yuk']))}, estimated from active calories)"))]
     if h or sk:
         s.append('')
 
     hareket = []
     if turler['steps']:
-        hareket.append(f"- Adım: **{sum(r.get('count', 0) for r in turler['steps']):,}**".replace(',', '.'))
+        hareket.append(bin_(T(f"- Adım: **{sum(r.get('count', 0) for r in turler['steps']):,}**", f"- Steps: **{sum(r.get('count', 0) for r in turler['steps']):,}**")))
     if turler['distance']:
-        hareket.append(f"- Mesafe: {sum(r.get('meters', 0) for r in turler['distance']) / 1000:.2f} km")
+        hareket.append(T(f"- Mesafe: {sum(r.get('meters', 0) for r in turler['distance']) / 1000:.2f} km", f"- Distance: {sum(r.get('meters', 0) for r in turler['distance']) / 1000:.2f} km"))
     if turler['active_calories']:
-        hareket.append(f"- Aktif kalori: {sum(r.get('calories', 0) for r in turler['active_calories']):.0f} kcal")
+        hareket.append(T(f"- Aktif kalori: {sum(r.get('calories', 0) for r in turler['active_calories']):.0f} kcal", f"- Active calories: {sum(r.get('calories', 0) for r in turler['active_calories']):.0f} kcal"))
     if turler['total_calories']:
-        hareket.append(f"- Toplam kalori: {sum(r.get('calories', 0) for r in turler['total_calories']):.0f} kcal")
+        hareket.append(T(f"- Toplam kalori: {sum(r.get('calories', 0) for r in turler['total_calories']):.0f} kcal", f"- Total calories: {sum(r.get('calories', 0) for r in turler['total_calories']):.0f} kcal"))
     if turler['floors_climbed']:
-        hareket.append(f"- Çıkılan kat: {sum(r.get('floors', 0) for r in turler['floors_climbed']):.0f}")
+        hareket.append(T(f"- Çıkılan kat: {sum(r.get('floors', 0) for r in turler['floors_climbed']):.0f}", f"- Floors climbed: {sum(r.get('floors', 0) for r in turler['floors_climbed']):.0f}"))
     if hareket:
-        s += ['## Hareket'] + hareket + ['']
+        s += [T('## Hareket', '## Activity')] + hareket + ['']
 
     if turler['sleep']:
-        s.append('## Uyku (bu sabah biten)')
+        s.append(T('## Uyku (bu sabah biten)', '## Sleep (ended this morning)'))
         for r in sorted(turler['sleep'], key=lambda r: r.get('session_end_time', '')):
             bit = zaman(r.get('session_end_time'))
             basla = bit - timedelta(seconds=r.get('duration_seconds', 0)) if bit else None
-            satir = f"- {basla:%H:%M} → {bit:%H:%M}, toplam **{sure(r.get('duration_seconds', 0))}**" if bit else '- Uyku'
+            satir = T(f"- {basla:%H:%M} → {bit:%H:%M}, toplam **{sure(r.get('duration_seconds', 0))}**", f"- {basla:%H:%M} → {bit:%H:%M}, total **{sure(r.get('duration_seconds', 0))}**") if bit else T('- Uyku', '- Sleep')
             evre = defaultdict(int)
             for e in r.get('stages') or []:
                 evre[UYKU.get(str(e.get('stage')), str(e.get('stage')))] += e.get('duration_seconds', 0)
             if evre:
-                satir += ' (' + ', '.join(f'{k} {sure(v)}' for k, v in sorted(evre.items(), key=lambda x: -x[1])) + ')'
+                satir += ' (' + ', '.join(f'{evre_adi(k)} {sure(v)}' for k, v in sorted(evre.items(), key=lambda x: -x[1])) + ')'
             s.append(satir)
         s.append('')
 
     kalp = []
     hr = seri(turler['heart_rate'], 'bpm')
     if hr:
-        kalp.append(f'- Nabız: ort {hr[0]:.0f}, en düşük {hr[1]:.0f}, en yüksek {hr[2]:.0f} bpm')
+        kalp.append(T(f'- Nabız: ort {hr[0]:.0f}, en düşük {hr[1]:.0f}, en yüksek {hr[2]:.0f} bpm', f'- Heart rate: avg {hr[0]:.0f}, low {hr[1]:.0f}, high {hr[2]:.0f} bpm'))
     if turler['resting_heart_rate']:
-        kalp.append(f"- Dinlenme nabzı: {ort([r['bpm'] for r in turler['resting_heart_rate'] if 'bpm' in r]):.0f} bpm")
+        kalp.append(T(f"- Dinlenme nabzı: {ort([r['bpm'] for r in turler['resting_heart_rate'] if 'bpm' in r]):.0f} bpm", f"- Resting heart rate: {ort([r['bpm'] for r in turler['resting_heart_rate'] if 'bpm' in r]):.0f} bpm"))
     hrv = seri(turler['heart_rate_variability'], 'rmssd_millis')
     if hrv:
-        kalp.append(f'- HRV (RMSSD): ort {hrv[0]:.0f} ms')
+        kalp.append(T(f'- HRV (RMSSD): ort {hrv[0]:.0f} ms', f'- HRV (RMSSD): avg {hrv[0]:.0f} ms'))
     spo2 = seri(turler['oxygen_saturation'], 'percentage')
     if spo2:
-        kalp.append(f'- Kan oksijeni: ort %{spo2[0]:.0f}, en düşük %{spo2[1]:.0f}')
+        kalp.append(T(f'- Kan oksijeni: ort %{spo2[0]:.0f}, en düşük %{spo2[1]:.0f}', f'- Blood oxygen: avg {spo2[0]:.0f}%, low {spo2[1]:.0f}%'))
     nefes = seri(turler['respiratory_rate'], 'rate')
     if nefes:
-        kalp.append(f'- Solunum: ort {nefes[0]:.1f} /dk')
+        kalp.append(T(f'- Solunum: ort {nefes[0]:.1f} /dk', f'- Breathing: avg {nefes[0]:.1f} /min'))
     deri = seri(turler['skin_temperature'], 'delta_celsius', 'avg_delta_celsius')
     if deri:
-        kalp.append(f'- Cilt sıcaklığı sapması: ort {deri[0]:+.2f} °C')
+        kalp.append(T(f'- Cilt sıcaklığı sapması: ort {deri[0]:+.2f} °C', f'- Skin temperature delta: avg {deri[0]:+.2f} °C'))
     if turler['vo2_max']:
         kalp.append(f"- VO₂ max: {turler['vo2_max'][-1].get('ml_per_kg_per_min', 0):.1f}")
     if kalp:
-        s += ['## Kalp ve vücut'] + kalp + ['']
+        s += [T('## Kalp ve vücut', '## Heart and body')] + kalp + ['']
 
     if turler['exercise']:
-        s.append('## Antrenmanlar')
+        s.append(T('## Antrenmanlar', '## Workouts'))
         for r in sorted(turler['exercise'], key=lambda r: r.get('start_time', '')):
             t = zaman(r.get('start_time'))
-            ad = EGZERSIZ_TR.get(egzersiz_adi(r.get('type', '')), egzersiz_adi(r.get('type', '')))
+            ad = T(EGZERSIZ_TR.get(egzersiz_adi(r.get('type', '')), egzersiz_adi(r.get('type', ''))), egzersiz_adi(r.get('type', '')))
             parca = [f"{t:%H:%M} {ad}", sure(r.get('duration_seconds', 0))]
             if r.get('distance_meters'):
                 parca.append(f"{r['distance_meters'] / 1000:.2f} km")
             if r.get('avg_heart_rate_bpm'):
-                parca.append(f"ort nabız {r['avg_heart_rate_bpm']}")
+                parca.append(T(f"ort nabız {r['avg_heart_rate_bpm']}", f"avg HR {r['avg_heart_rate_bpm']}"))
             s.append('- ' + ', '.join(parca))
         s.append('')
 
     olcum = []
-    for tur, alan, ad, birim in (('weight', 'kilograms', 'Kilo', 'kg'), ('body_fat', 'percentage', 'Yağ oranı', '%'),
-                                 ('hydration', 'liters', 'Su', 'L'), ('body_temperature', 'celsius', 'Bilek (cilt) sıcaklığı', '°C'),
-                                 ('blood_pressure', 'systolic', 'Tansiyon (büyük)', 'mmHg')):
+    for tur, alan, ad, birim in (('weight', 'kilograms', T('Kilo', 'Weight'), 'kg'), ('body_fat', 'percentage', T('Yağ oranı', 'Body fat'), '%'),
+                                 ('hydration', 'liters', T('Su', 'Water'), 'L'), ('body_temperature', 'celsius', T('Bilek (cilt) sıcaklığı', 'Wrist (skin) temperature'), '°C'),
+                                 ('blood_pressure', 'systolic', T('Tansiyon (büyük)', 'Blood pressure (systolic)'), 'mmHg')):
         if turler[tur]:
             deger = sum(r.get(alan, 0) for r in turler[tur]) if tur == 'hydration' else turler[tur][-1].get(alan, 0)
             olcum.append(f'- {ad}: {deger:.1f} {birim}')
     if turler['mindfulness']:
-        olcum.append(f"- Nefes/farkındalık: {len(turler['mindfulness'])} oturum")
+        olcum.append(T(f"- Nefes/farkındalık: {len(turler['mindfulness'])} oturum", f"- Breathing/mindfulness: {len(turler['mindfulness'])} sessions"))
     if olcum:
-        s += ['## Diğer ölçümler'] + olcum + ['']
+        s += [T('## Diğer ölçümler', '## Other measurements')] + olcum + ['']
 
     bilinen = {'steps', 'distance', 'active_calories', 'total_calories', 'floors_climbed', 'sleep', 'heart_rate',
                'resting_heart_rate', 'heart_rate_variability', 'oxygen_saturation', 'respiratory_rate',
@@ -705,19 +779,31 @@ def not_yaz(gun):
                'blood_pressure', 'mindfulness', 'bmi', 'height', 'basal_metabolic_rate'}
     kalan = sorted(t for t in turler if t not in bilinen and not t.startswith('_') and turler[t])
     if kalan:
-        s += ['## Ham kayıt sayıları'] + [f'- {t}: {len(turler[t])}' for t in kalan] + ['']
+        s += [T('## Ham kayıt sayıları', '## Raw record counts')] + [f'- {t}: {len(turler[t])}' for t in kalan] + ['']
 
-    if eklenti:
-        s += eklenti.satirlar(gun)
-    s.append(f'_Son güncelleme: {datetime.now(TZ):%Y-%m-%d %H:%M}_')
+    if plugin:
+        s += plugin.note_lines(gun)
+    s.append(T(f'_Son güncelleme: {datetime.now(TZ):%Y-%m-%d %H:%M}_', f'_Last updated: {datetime.now(TZ):%Y-%m-%d %H:%M}_'))
     gecici = yol + '.tmp'
     with open(gecici, 'w') as f:
         f.write('\n'.join(s) + '\n')
     os.replace(gecici, yol)
 
 
-if eklenti:
-    eklenti.kur(TZ, DATA, db, zaman, sure, not_yaz, KEY, MAX_BODY)
+if plugin:
+    plugin.setup(TZ, DATA, db, zaman, sure, not_yaz, KEY, MAX_BODY)
+
+
+ESKI_UC = {'durum': 'status', 'ozet': 'summary', 'geri': 'feedback'}   # older clients
+
+
+def uc(yol):
+    """'/health/summary' -> 'summary', '/health' -> '', anything else -> None."""
+    if yol == KOK:
+        return ''
+    if not yol.startswith(KOK + '/'):
+        return None
+    return ESKI_UC.get(yol[len(KOK) + 1:], yol[len(KOK) + 1:])
 
 
 class Isleyici(BaseHTTPRequestHandler):
@@ -731,27 +817,27 @@ class Isleyici(BaseHTTPRequestHandler):
 
     def do_GET(self):
         yol, _, sorgu = self.path.partition('?')
-        if yol == '/saglik/durum':
+        if uc(yol) == 'status':
             return self._cevap(200, {'ok': True})
-        if eklenti and eklenti.get(self, yol, sorgu):
+        if plugin and plugin.get(self, yol, sorgu):
             return
-        if yol != '/saglik/ozet':
+        if uc(yol) != 'summary':
             return self._cevap(404, {'ok': False})
         if not hmac.compare_digest(self.headers.get('x-api-key', ''), KEY):
             return self._cevap(401, {'ok': False})
         n = 30
         for parca in sorgu.split('&'):
-            if parca.startswith('gun='):
+            if parca.startswith(('gun=', 'days=')):
                 try:
-                    n = max(1, min(366, int(parca[4:])))
+                    n = max(1, min(366, int(parca.partition('=')[2])))
                 except ValueError:
                     pass
         self._cevap(200, ozet(n))
 
     def do_POST(self):
-        if eklenti and eklenti.post(self, self.path.partition('?')[0]):
+        if plugin and plugin.post(self, self.path.partition('?')[0]):
             return
-        if self.path not in ('/saglik', '/saglik/geri'):
+        if uc(self.path) not in ('', 'feedback'):
             return self._cevap(404, {'ok': False})
         if not hmac.compare_digest(self.headers.get('x-api-key', ''), KEY):
             return self._cevap(401, {'ok': False})
@@ -763,7 +849,7 @@ class Isleyici(BaseHTTPRequestHandler):
             payload = json.loads(govde)
         except ValueError:
             return self._cevap(400, {'ok': False})
-        if self.path == '/saglik/geri':
+        if uc(self.path) == 'feedback':
             try:
                 geri_kaydet(payload['gun'], payload['kaynak'], payload['deger'])
             except (KeyError, TypeError, ValueError):
@@ -784,18 +870,27 @@ class Isleyici(BaseHTTPRequestHandler):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) > 1 and sys.argv[1] == 'yeniden':
+    komut = sys.argv[1] if len(sys.argv) > 1 else ''
+    if komut == 'rebuild':                              # write all notes again
         c = db()
         for (gun,) in c.execute('SELECT DISTINCT gun FROM kayit ORDER BY gun').fetchall():
             not_yaz(gun)
             hafta_yaz(gun)
         durum_yaz()
-        sys.exit(0)
-    if len(sys.argv) > 1 and sys.argv[1] == 'kaynaklar':
+    elif komut == 'sources':                            # which apps sent which data types
         kaynaklari_yaz()
-        sys.exit(0)
-    if len(sys.argv) == 5 and sys.argv[1] == 'geri':   # alici.py geri 2026-01-15 huawei 62
+    elif komut == 'feedback' and len(sys.argv) == 5:    # receiver.py feedback 2026-01-15 huawei 62
         geri_kaydet(sys.argv[2], sys.argv[3], int(sys.argv[4]))
-        sys.exit(0)
-    os.makedirs(RAW, exist_ok=True)
-    ThreadingHTTPServer(('127.0.0.1', PORT), Isleyici).serve_forever()
+    elif komut == 'ping':                               # is the running service answering?
+        for _ in range(20):
+            try:
+                urllib.request.urlopen(f'http://127.0.0.1:{PORT}{KOK}/status', timeout=2).close()
+                sys.exit(0)
+            except OSError:
+                time.sleep(0.5)
+        sys.exit(1)
+    elif komut:
+        sys.exit('commands: rebuild, sources, feedback DAY feeling|huawei VALUE, ping')
+    else:
+        os.makedirs(RAW, exist_ok=True)
+        ThreadingHTTPServer(('127.0.0.1', PORT), Isleyici).serve_forever()

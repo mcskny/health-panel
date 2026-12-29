@@ -1,10 +1,11 @@
 .build/
 __pycache__/
 .DS_Store
-# kişisel ayar, anahtar ve veri asla repoya girmez
-ayar.json
-anahtar
+# personal settings, keys and data never belong in the repository
+config.json
+install.env
+key
 *.db
-ham/
-kasa/
-eklenti.py
+raw/
+vault/
+plugin.py

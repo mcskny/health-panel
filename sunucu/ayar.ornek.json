@@ -1,8 +1,0 @@
-{
-  "saat_dilimi": "Europe/Istanbul",
-  "kasa": "~/saglik/kasa",
-  "not_yolu": "notes/saglik",
-  "kalkis": "07:00",
-  "yas": 30,
-  "kaynaklar": ["nl.appyhapps.healthsync"]
-}
