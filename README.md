@@ -1,10 +1,8 @@
-# Sağlık Paneli (Health Panel)
+# Health Panel
 
-[Türkçe](README.md) · **English**
+**English** · [Türkçe](README.tr.md)
 
-A small self-hosted system that collects your Huawei watch data on your own server, turns it into daily **recovery, sleep and strain** scores, and shows them in the macOS menu bar. Scores are relative to your own baseline, and the weights adapt to you as you answer "How are you today?".
-
-> The app interface and the generated notes are in Turkish for now; this guide covers the whole setup in English.
+A small self-hosted system that collects your Huawei watch data on your own server, turns it into daily **recovery, sleep and strain** scores, and shows them in the macOS menu bar. Scores are relative to your own baseline, and the weights adapt to you as you answer "How are you feeling today?".
 
 <img src="docs/panel.png" width="392" alt="Menu bar panel with demo data">
 
@@ -16,13 +14,13 @@ A small self-hosted system that collects your Huawei watch data on your own serv
 
 ```
 Huawei watch → Huawei Health → Health Sync → Health Connect → HC Webhook → your server → Mac panel
-                          (Android phone)                                  puan.py       + Markdown notes
+                          (Android phone)                                  score.py      + Markdown notes
 ```
 
 | Part | What it does |
 |---|---|
-| `sunucu/alici.py` | Receives data from the phone, stores it in SQLite, writes daily and weekly Markdown notes |
-| `sunucu/puan.py` | Computes the scores and learns from feedback |
+| `server/receiver.py` | Receives data from the phone, stores it in SQLite, writes daily and weekly Markdown notes |
+| `server/score.py` | Computes the scores and learns from feedback |
 | `mac/` | SwiftUI menu bar app |
 
 The server uses only the Python standard library. Your data stays on your server; the Mac app also contacts Open-Meteo for weather, and only if you set a city.
@@ -34,7 +32,7 @@ The server uses only the Python standard library. Your data stays on your server
 - A Linux server with systemd and Python 3.10+, reachable from the internet
 - macOS 14+ with Xcode or the Command Line Tools (Swift 6)
 
-To look at the panel first: install the app (step 4) and turn on **Demo veriler** (demo data) in the gear menu. No server needed.
+To look at the panel first: install the app (step 4) and turn on **Demo data** in the gear menu. No server needed.
 
 ## Setup
 
@@ -43,26 +41,26 @@ To look at the panel first: install the app (step 4) and turn on **Demo veriler*
 On the server:
 
 ```bash
-git clone https://github.com/mcskny/saglik-paneli.git
+git clone https://github.com/mcskny/health-panel.git
 ```
 
 ```bash
-cd saglik-paneli/sunucu && ./kur.sh
+cd health-panel/server && ./install.sh
 ```
 
-The script copies the files to `~/saglik`, generates a random key and starts the `saglik-alici` service (it asks for `sudo`). Check it:
+The script copies the files to `~/health-panel-data`, generates a random key and starts the `health-panel` service (it asks for `sudo`). Check it:
 
 ```bash
-curl http://127.0.0.1:8787/saglik/durum
+curl http://127.0.0.1:8787/health/status
 ```
 
 You should see `{"ok": true}`. Then read your key; steps 3 and 4 need it:
 
 ```bash
-cat ~/saglik/anahtar
+cat ~/health-panel-data/key
 ```
 
-Optional settings live in `~/saglik/ayar.json`: `saat_dilimi` (time zone), `kalkis` (target wake-up time), `yas` (age), `kaynaklar` (accepted source apps). Run `sudo systemctl restart saglik-alici` after a change.
+Optional settings live in `~/health-panel-data/config.json`: `language` of the notes (`en` or `tr`), `timezone`, `wake_time`, `age` and `sources` (accepted source apps). Run `sudo systemctl restart health-panel` after a change.
 
 ### 2. Add HTTPS
 
@@ -70,7 +68,7 @@ The service only listens on `127.0.0.1`, so expose it over HTTPS. Install [Caddy
 
 ```
 YOUR-DOMAIN {
-	handle /saglik* {
+	handle /health* {
 		reverse_proxy 127.0.0.1:8787
 	}
 	handle {
@@ -83,14 +81,14 @@ YOUR-DOMAIN {
 sudo systemctl reload caddy
 ```
 
-Ports 80 and 443 must be open. No domain? Use [sslip.io](https://sslip.io): for the IP `203.0.113.10` the address is `203-0-113-10.sslip.io`. From another device, open `https://YOUR-DOMAIN/saglik/durum` and check that you see `{"ok": true}`.
+Ports 80 and 443 must be open. No domain? Use [sslip.io](https://sslip.io): for the IP `203.0.113.10` the address is `203-0-113-10.sslip.io`. From another device, open `https://YOUR-DOMAIN/health/status` and check that you see `{"ok": true}`.
 
 ### 3. Connect the phone
 
 1. **Huawei Health:** pair the watch; turn on sleep and heart rate tracking.
 2. **Health Sync:** choose Huawei Health as the source and Health Connect as the destination; enable sleep, heart rate, HRV, oxygen, temperature, steps, calories and workouts.
 3. **HC Webhook:**
-   - URL: `https://YOUR-DOMAIN/saglik`
+   - URL: `https://YOUR-DOMAIN/health`
    - Header: `x-api-key`, with the key from step 1
    - Select all data types and grant the Health Connect permissions, including background access
    - Set the resolution of steps, distance and calories to **Full**, otherwise the hourly step chart stays empty
@@ -98,34 +96,48 @@ Ports 80 and 443 must be open. No domain? Use [sslip.io](https://sslip.io): for 
 4. Turn off battery restrictions for Health Sync and HC Webhook.
 5. If the phone's own health app writes to Health Connect, revoke that permission; steps could be counted twice.
 
-Run a manual sync in HC Webhook. A note for today should appear under `~/saglik/kasa/notes/saglik/` on the server.
+Run a manual sync in HC Webhook. A note for today should appear under `~/health-panel-data/vault/notes/health/` on the server.
 
 ### 4. Install the Mac app
 
 On the Mac:
 
 ```bash
-git clone https://github.com/mcskny/saglik-paneli.git
+git clone https://github.com/mcskny/health-panel.git
 ```
 
 ```bash
-cd saglik-paneli/mac && ./kur.sh
+cd health-panel/mac && ./install.sh
 ```
 
-The first run creates `~/.config/saglik-paneli/ayar.json` and stops. Put your server address (`https://YOUR-DOMAIN/saglik`) and key in it, then run the same command again. The app is built, installed as `~/Applications/Sağlık.app` and starts at login.
+The first run creates `~/.config/health-panel/config.json` and stops. Put your server address (`https://YOUR-DOMAIN/health`) and key in it, then run the same command again. The app is built, installed as `~/Applications/Health Panel.app` and starts at login.
 
 | Setting | Meaning |
 |---|---|
-| `sunucu`, `anahtar` | Server address and key; required |
-| `yas` | Age, for the estimated maximum heart rate |
-| `sehir`, `enlem`, `boylam` | City, latitude, longitude for weather; remove them to hide the row and make no request |
-| `notKlasoru` | Optional folder with the synced notes; shows the "Notu aç" (open note) button |
+| `server`, `key` | Required |
+| `age` | For the estimated maximum heart rate |
+| `city`, `latitude`, `longitude` | For the weather row; remove them to hide the row and make no request |
+| `notesFolder` | Optional folder with the synced notes; shows the "Open note" button |
+
+The app opens in English; choose Turkish under **Language / Dil** in the gear menu.
+
+## Updating
+
+You do not need to visit GitHub. The app checks for a new version once a day; when there is one, an **Update** button appears at the bottom of the panel. You can also use **Check for updates** in the gear menu, or turn the daily check off there. Nothing is installed until you click.
+
+On the server, or on the Mac if you prefer the terminal, run this in the folder you cloned:
+
+```bash
+./update.sh
+```
+
+It downloads the changes, lists them, tests or builds them and only then installs them. If that fails, it goes back to the previous version. Your settings, key and data are never touched. Keep the cloned folder: updates run from it.
 
 ## Editing the panel
 
-Press **Düzenle** (edit) at the bottom of the panel: move cards with the arrows, remove them with minus, bring them back with plus. The small tiles are ordered separately. **Varsayılan** restores the default layout.
+Press **Edit** at the bottom of the panel: move cards with the arrows, remove them with minus, bring them back with plus. The small tiles are ordered separately. **Default** restores the default layout.
 
-In the Uyku (sleep) tab of the trend chart, hover over a sleep stage to highlight it and see its duration.
+In the Sleep tab of the trend chart, hover over a sleep stage to highlight it and see its duration.
 
 ## Scores
 
@@ -146,10 +158,10 @@ In the Uyku (sleep) tab of the trend chart, hover over a sleep stage to highligh
 
 ### How it improves over time
 
-Answer **"Bugün nasılsın?"** (How are you today?) in the panel: Çok kötü, Kötü, Orta, İyi, Çok iyi (very bad to very good). You can also enter Huawei Health's readiness score on the server:
+Answer **"How are you feeling today?"** in the panel. You can also enter Huawei Health's readiness score on the server:
 
 ```bash
-python3 -I ~/saglik/alici.py geri 2026-01-15 huawei 62
+python3 -I ~/health-panel-data/receiver.py feedback 2026-01-15 huawei 62
 ```
 
 After 8 days of feedback the system fits the weights to your answers. The model is tested by predicting each day without having seen it, and is used only if it beats the starting weights by at least 7%. Each day is scored using only earlier answers, so past scores do not shift. Answering before you look at the score gives better results.
@@ -158,23 +170,23 @@ After 8 days of feedback the system fits the weights to your answers. The model 
 
 | Symptom | Check |
 |---|---|
-| The server returns 401 | Does `x-api-key` match `~/saglik/anahtar`? |
-| The server returns 200 but nothing shows up | `python3 -I ~/saglik/alici.py kaynaklar`: is your app listed under "Elenen" (rejected)? |
+| The server returns 401 | Does `x-api-key` match `~/health-panel-data/key`? |
+| The server returns 200 but nothing shows up | `python3 -I ~/health-panel-data/receiver.py sources`: is your app listed under "Rejected"? |
 | Only steps arrive | Health Sync's connection to Huawei Health; the first sync can take hours |
 | Data does not arrive on its own | HC Webhook's background permission and battery restrictions |
-| The panel says "Ayar dosyası eksik" | Is `~/.config/saglik-paneli/ayar.json` valid JSON? Fix it and reopen the app |
+| The panel says "Settings file missing" | Is `~/.config/health-panel/config.json` valid JSON? Fix it and reopen the app |
 | No score | That day's sleep data has not arrived yet |
 
-Server log: `journalctl -u saglik-alici -n 50`. To regenerate all notes: `python3 -I ~/saglik/alici.py yeniden`.
+Server log: `journalctl -u health-panel -n 50`. To regenerate all notes: `python3 -I ~/health-panel-data/receiver.py rebuild`.
 
 ## Development
 
 ```bash
-cd sunucu && python3 -m unittest -v
+cd server && python3 -m unittest -v
 ```
 
 ```bash
-cd mac && swift build && .build/debug/SaglikMenu --onizleme demo panel.png
+cd mac && swift build && .build/debug/HealthPanel --onizleme demo panel.png
 ```
 
 Keys, settings and databases are in `.gitignore`; do not add them to the repository.

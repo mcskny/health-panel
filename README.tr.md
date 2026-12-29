@@ -1,10 +1,10 @@
-# Sağlık Paneli
+# Health Panel (Sağlık Paneli)
 
 Huawei saatinin verisini kendi sunucuna toplayan, ondan günlük **toparlanma, uyku ve yük** puanı çıkaran ve Mac menü çubuğunda gösteren küçük bir sistem. Puanlar kendi ortalamana göre hesaplanır; "Bugün nasılsın?" cevapların geldikçe ağırlıklar sana göre ayarlanır.
 
-**Türkçe** · [English](README.en.md)
+[English](README.md) · **Türkçe**
 
-<img src="docs/panel.png" width="392" alt="Menü çubuğu paneli, demo veriyle">
+<img src="docs/panel.tr.png" width="392" alt="Menü çubuğu paneli, demo veriyle">
 
 *Görüntüdeki veriler uydurmadır (uygulamanın demo modu).*
 
@@ -14,25 +14,25 @@ Huawei saatinin verisini kendi sunucuna toplayan, ondan günlük **toparlanma, u
 
 ```
 Huawei saat → Huawei Health → Health Sync → Health Connect → HC Webhook → senin sunucun → Mac paneli
-                        (Android telefon)                                  puan.py       + Markdown notlar
+                        (Android telefon)                                  score.py      + Markdown notlar
 ```
 
 | Parça | Ne yapar |
 |---|---|
-| `sunucu/alici.py` | Telefondan gelen veriyi alır, SQLite'a yazar, günlük ve haftalık Markdown notu üretir |
-| `sunucu/puan.py` | Puanları hesaplar ve geri bildirimden öğrenir |
+| `server/receiver.py` | Telefondan gelen veriyi alır, SQLite'a yazar, günlük ve haftalık Markdown notu üretir |
+| `server/score.py` | Puanları hesaplar ve geri bildirimden öğrenir |
 | `mac/` | SwiftUI menü çubuğu uygulaması |
 
 Sunucuda yalnız Python standart kütüphanesi kullanılır. Veri senin sunucunda kalır; Mac uygulaması ayrıca yalnız hava durumu için Open-Meteo'ya bağlanır, o da şehir yazarsan.
 
 ## Gerekenler
 
-- Android 12+ telefon ve Huawei saat (Huawei Watch Fit 4 Pro ile denendi). Başka marka mı? → [Diğer saatleri bağlama](docs/saatler.md)
+- Android 12+ telefon ve Huawei saat (Huawei Watch Fit 4 Pro ile denendi). Başka marka mı? → [Diğer saatleri bağlama](docs/watches.tr.md)
 - [Health Sync](https://healthsync.app) (ücretli, deneme süresi var) ve [HC Webhook](https://github.com/mcnaveen/health-connect-webhook) (açık kaynak)
 - İnternetten erişilebilen, systemd kullanan bir Linux sunucu; Python 3.10+
 - macOS 14+ ve Xcode ya da Command Line Tools (Swift 6)
 
-Önce panele bakmak istersen: 4. adımda uygulamayı kurup dişli menüsünden **Demo veriler**'i aç. Sunucu gerekmez.
+Önce panele bakmak istersen: 4. adımda uygulamayı kurup dişli menüsünden **Demo data**'i aç. Sunucu gerekmez.
 
 ## Kurulum
 
@@ -41,26 +41,26 @@ Sunucuda yalnız Python standart kütüphanesi kullanılır. Veri senin sunucund
 Sunucuda:
 
 ```bash
-git clone https://github.com/mcskny/saglik-paneli.git
+git clone https://github.com/mcskny/health-panel.git
 ```
 
 ```bash
-cd saglik-paneli/sunucu && ./kur.sh
+cd health-panel/server && ./install.sh
 ```
 
-Betik dosyaları `~/saglik` altına kopyalar, rastgele bir anahtar üretir ve `saglik-alici` servisini başlatır (servis için `sudo` ister). Denetle:
+Betik dosyaları `~/health-panel-data` altına kopyalar, rastgele bir anahtar üretir ve `health-panel` servisini başlatır (servis için `sudo` ister). Denetle:
 
 ```bash
-curl http://127.0.0.1:8787/saglik/durum
+curl http://127.0.0.1:8787/health/status
 ```
 
 `{"ok": true}` görmelisin. Sonra anahtarını oku; 3. ve 4. adımda gerekecek:
 
 ```bash
-cat ~/saglik/anahtar
+cat ~/health-panel-data/key
 ```
 
-İstersen `~/saglik/ayar.json` içinde kalkış saatini, yaşını ve saat dilimini değiştir, ardından `sudo systemctl restart saglik-alici` çalıştır.
+Notlar İngilizce üretilir; Türkçe istersen `~/health-panel-data/config.json` içinde `language` değerini `tr` yap. Kalkış saati (`wake_time`), yaş (`age`) ve saat dilimi (`timezone`) de oradadır. Değişiklikten sonra `sudo systemctl restart health-panel` çalıştır.
 
 ### 2. HTTPS aç
 
@@ -68,7 +68,7 @@ Servis yalnız sunucunun içinden erişilir (`127.0.0.1`); dışarıya HTTPS ile
 
 ```
 ALAN-ADIN {
-	handle /saglik* {
+	handle /health* {
 		reverse_proxy 127.0.0.1:8787
 	}
 	handle {
@@ -81,14 +81,14 @@ ALAN-ADIN {
 sudo systemctl reload caddy
 ```
 
-Güvenlik duvarında 80 ve 443 portları açık olmalı. Alan adın yoksa [sslip.io](https://sslip.io) kullanabilirsin: IP'n `203.0.113.10` ise adres `203-0-113-10.sslip.io` olur. Başka bir cihazdan `https://ALAN-ADIN/saglik/durum` adresini açıp `{"ok": true}` gördüğünü doğrula.
+Güvenlik duvarında 80 ve 443 portları açık olmalı. Alan adın yoksa [sslip.io](https://sslip.io) kullanabilirsin: IP'n `203.0.113.10` ise adres `203-0-113-10.sslip.io` olur. Başka bir cihazdan `https://ALAN-ADIN/health/status` adresini açıp `{"ok": true}` gördüğünü doğrula.
 
 ### 3. Telefonu bağla
 
 1. **Huawei Health:** saati eşle, uyku ve nabız takibini aç.
 2. **Health Sync:** kaynak olarak Huawei Health'i, hedef olarak Health Connect'i seç; uyku, nabız, HRV, oksijen, sıcaklık, adım, kalori ve antrenmanı aç.
 3. **HC Webhook:**
-   - Adres: `https://ALAN-ADIN/saglik`
+   - Adres: `https://ALAN-ADIN/health`
    - Başlık (header): `x-api-key`, değeri 1. adımdaki anahtar
    - Bütün veri türlerini seç, Health Connect izinlerini (arka plan izni dahil) ver
    - Adım, mesafe ve kaloride çözünürlüğü **Full** yap; yoksa saatlik adım grafiği boş kalır
@@ -96,28 +96,42 @@ Güvenlik duvarında 80 ve 443 portları açık olmalı. Alan adın yoksa [sslip
 4. Health Sync ve HC Webhook için pil kısıtlamasını kapat.
 5. Telefonun kendi sağlık uygulaması Health Connect'e yazıyorsa o izni kapat; adımlar iki kez sayılabilir.
 
-HC Webhook'ta elle eşitle. Sunucuda `~/saglik/kasa/notes/saglik/` altında günün notu oluşmalı.
+HC Webhook'ta elle eşitle. Sunucuda `~/health-panel-data/vault/notes/health/` altında günün notu oluşmalı.
 
 ### 4. Mac uygulamasını kur
 
 Mac'te:
 
 ```bash
-git clone https://github.com/mcskny/saglik-paneli.git
+git clone https://github.com/mcskny/health-panel.git
 ```
 
 ```bash
-cd saglik-paneli/mac && ./kur.sh
+cd health-panel/mac && ./install.sh
 ```
 
-İlk çalıştırma `~/.config/saglik-paneli/ayar.json` dosyasını oluşturup durur. Dosyaya sunucu adresini (`https://ALAN-ADIN/saglik`) ve anahtarı yaz, sonra aynı komutu yeniden çalıştır. Uygulama derlenir, `~/Applications/Sağlık.app` olarak kurulur ve oturum açılışında başlar.
+İlk çalıştırma `~/.config/health-panel/config.json` dosyasını oluşturup durur. Dosyaya sunucu adresini (`https://ALAN-ADIN/health`) ve anahtarı yaz, sonra aynı komutu yeniden çalıştır. Uygulama derlenir, `~/Applications/Health Panel.app` olarak kurulur ve oturum açılışında başlar.
 
 | Ayar | Açıklama |
 |---|---|
-| `sunucu`, `anahtar` | Zorunlu |
-| `yas` | Tahmini en yüksek nabız için |
-| `sehir`, `enlem`, `boylam` | Hava satırı; silersen satır görünmez ve istek yapılmaz |
-| `notKlasoru` | İsteğe bağlı; notlar Mac'e eşitleniyorsa "Notu aç" düğmesi çıkar |
+| `server`, `key` | Zorunlu |
+| `age` | Tahmini en yüksek nabız için |
+| `city`, `latitude`, `longitude` | Hava satırı; silersen satır görünmez ve istek yapılmaz |
+| `notesFolder` | İsteğe bağlı; notlar Mac'e eşitleniyorsa "Notu aç" düğmesi çıkar |
+
+Uygulama İngilizce açılır; Türkçeyi dişli menüsündeki **Language / Dil** bölümünden seç.
+
+## Güncelleme
+
+GitHub'a girmene gerek yok. Uygulama günde bir kez yeni sürüm var mı diye bakar; varsa panelin altında **Güncelle** düğmesi çıkar. Dişli menüsünden elle de denetleyebilir, günlük denetimi kapatabilirsin. Sen basmadan hiçbir şey kurulmaz.
+
+Sunucuda (ya da Mac'te terminalden) klonladığın klasörde:
+
+```bash
+./update.sh
+```
+
+Değişiklikleri indirir, listeler, sınar ya da derler, ancak ondan sonra kurar. Olmazsa önceki sürüme döner. Ayarlarına, anahtarına ve verine dokunmaz. Klonladığın klasörü silme; güncelleme oradan çalışır.
 
 ## Paneli düzenle
 
@@ -147,7 +161,7 @@ Eğilim grafiğinin Uyku sekmesinde fareyi bir evrenin üstüne getirince o evre
 Paneldeki **"Bugün nasılsın?"** satırını işaretle. İstersen Huawei Health'in hazırlık puanını da sunucuda girebilirsin:
 
 ```bash
-python3 -I ~/saglik/alici.py geri 2026-01-15 huawei 62
+python3 -I ~/health-panel-data/receiver.py feedback 2026-01-15 huawei 62
 ```
 
 8 günlük geri bildirimden sonra sistem, ağırlıkları senin cevaplarına uyduran bir model kurar. Model, her günü o günü görmeden tahmin ederek sınanır ve ancak başlangıç ağırlıklarından en az %7 iyiyse kullanılır. Her gün yalnız kendinden önceki cevaplarla puanlanır; geçmiş puanlar sonradan oynamaz. Cevabı puana bakmadan vermek daha iyi sonuç verir.
@@ -156,23 +170,23 @@ python3 -I ~/saglik/alici.py geri 2026-01-15 huawei 62
 
 | Belirti | Bak |
 |---|---|
-| Sunucu 401 dönüyor | `x-api-key` değeri `~/saglik/anahtar` ile aynı mı? |
-| Hiç veri görünmüyor ama sunucu 200 dönüyor | `python3 -I ~/saglik/alici.py kaynaklar`: uygulaman "Elenen" altında mı? |
+| Sunucu 401 dönüyor | `x-api-key` değeri `~/health-panel-data/key` ile aynı mı? |
+| Hiç veri görünmüyor ama sunucu 200 dönüyor | `python3 -I ~/health-panel-data/receiver.py sources`: uygulaman "Rejected" altında mı? |
 | Yalnız adım geliyor | Health Sync'in Huawei Health bağlantısı; ilk eşitleme saatler sürebilir |
 | Veri kendiliğinden gelmiyor | HC Webhook'un arka plan izni ve pil kısıtlaması |
-| Panel "Ayar dosyası eksik" diyor | `~/.config/saglik-paneli/ayar.json` geçerli JSON mu? Düzeltince uygulamayı yeniden aç |
+| Panel "Settings file missing" diyor | `~/.config/health-panel/config.json` geçerli JSON mu? Düzeltince uygulamayı yeniden aç |
 | Puan yok | O günün uyku verisi henüz gelmemiştir |
 
-Sunucu günlüğü: `journalctl -u saglik-alici -n 50`. Bütün notları yeniden üretmek için: `python3 -I ~/saglik/alici.py yeniden`.
+Sunucu günlüğü: `journalctl -u health-panel -n 50`. Bütün notları yeniden üretmek için: `python3 -I ~/health-panel-data/receiver.py rebuild`.
 
 ## Geliştirme
 
 ```bash
-cd sunucu && python3 -m unittest -v
+cd server && python3 -m unittest -v
 ```
 
 ```bash
-cd mac && swift build && .build/debug/SaglikMenu --onizleme demo panel.png
+cd mac && swift build && .build/debug/HealthPanel --onizleme demo panel.png
 ```
 
 Anahtar, ayar dosyası ve veritabanları `.gitignore` içindedir; bunları repoya ekleme.

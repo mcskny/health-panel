@@ -1,6 +1,6 @@
 # Diğer saatleri bağlama
 
-[← README](../README.md) · **Türkçe** · [English](watches.md)
+[← README](../README.tr.md) · [English](watches.md) · **Türkçe**
 
 Sunucu, saatin markasını değil Health Connect'e yazılan veriyi bilir. Saatinin uygulaması Health Connect'e yazıyorsa bu sistem çalışabilir.
 
@@ -13,19 +13,19 @@ Sunucu, saatin markasını değil Health Connect'e yazılan veriyi bilir. Saatin
 3. HC Webhook'ta bir kez elle eşitle, sonra sunucuda gelen uygulamaları listele:
 
    ```bash
-   python3 -I ~/saglik/alici.py kaynaklar
+   python3 -I ~/health-panel-data/receiver.py sources
    ```
 
-4. Uygulaman "Elenen" altında görünür. Paket adını `~/saglik/ayar.json` içindeki `kaynaklar` listesine yaz:
+4. Uygulaman "Rejected" altında görünür. Paket adını `~/health-panel-data/config.json` içindeki `sources` listesine yaz:
 
    ```json
-   "kaynaklar": ["com.ouraring.oura"]
+   "sources": ["com.ouraring.oura"]
    ```
 
 5. Servisi yeniden başlat ve HC Webhook'ta yeniden eşitle. Önceden elenen kayıtlar saklanmaz, yeniden gönderilmeleri gerekir:
 
    ```bash
-   sudo systemctl restart saglik-alici
+   sudo systemctl restart health-panel
    ```
 
 Listeye tek uygulama yaz. Aynı adımı iki uygulama gönderirse iki kez sayılır.

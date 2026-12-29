@@ -1,6 +1,6 @@
 # Connecting other watches
 
-[← README](../README.en.md) · [Türkçe](saatler.md) · **English**
+[← README](../README.md) · **English** · [Türkçe](watches.tr.md)
 
 The server does not care about the brand; it reads what is written to Health Connect. If your watch's app writes there, this system can work.
 
@@ -13,19 +13,19 @@ The server does not care about the brand; it reads what is written to Health Con
 3. Run one manual sync in HC Webhook, then list the apps that sent data:
 
    ```bash
-   python3 -I ~/saglik/alici.py kaynaklar
+   python3 -I ~/health-panel-data/receiver.py sources
    ```
 
-4. Your app appears under "Elenen" (rejected). Add its package name to `kaynaklar` (sources) in `~/saglik/ayar.json`:
+4. Your app appears under "Rejected". Add its package name to `sources` in `~/health-panel-data/config.json`:
 
    ```json
-   "kaynaklar": ["com.ouraring.oura"]
+   "sources": ["com.ouraring.oura"]
    ```
 
 5. Restart the service and sync again in HC Webhook. Rejected records are not stored, so they must be sent again:
 
    ```bash
-   sudo systemctl restart saglik-alici
+   sudo systemctl restart health-panel
    ```
 
 List a single app. If two apps send the same steps, they are counted twice.
@@ -58,7 +58,7 @@ A missing component is dropped and the remaining weights are redistributed; the 
 | Night temperature | That component is dropped. For now only absolute degrees, as sent by Health Sync, are read; skin temperature sent as a difference from baseline is not scored |
 | Both sleep and HRV | No recovery score |
 
-Choose the **Full** resolution for heart rate and HRV in HC Webhook; night values are computed from individual samples. The Huawei score is only optional feedback; with other watches "Bugün nasılsın?" is enough.
+Choose the **Full** resolution for heart rate and HRV in HC Webhook; night values are computed from individual samples. The Huawei score is only optional feedback; with other watches "How are you feeling today?" is enough.
 
 ## Sources
 
