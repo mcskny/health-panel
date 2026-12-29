@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "SaglikMenu",
+    name: "HealthPanel",
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(
-            name: "SaglikMenu",
-            path: "Sources/SaglikMenu",
+            name: "HealthPanel",
+            path: "Sources/HealthPanel",
             swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]

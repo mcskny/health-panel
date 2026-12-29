@@ -1,8 +1,8 @@
 {
-  "sunucu": "https://ALAN-ADIN/saglik",
-  "anahtar": "SUNUCUDAKI-ANAHTAR",
-  "yas": 30,
-  "sehir": "Ankara",
-  "enlem": 39.93,
-  "boylam": 32.86
+  "server": "https://YOUR-DOMAIN/health",
+  "key": "KEY-FROM-THE-SERVER",
+  "age": 30,
+  "city": "London",
+  "latitude": 51.51,
+  "longitude": -0.13
 }

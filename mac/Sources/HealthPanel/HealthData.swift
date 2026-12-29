@@ -20,14 +20,14 @@ struct Hazirlik: Codable, Hashable {
     var ogrenme: Ogrenme? = nil
 }
 
-// Geri bildirimle ağırlık öğrenmenin durumu (sunucudaki puan.py, model()).
+// State of learning the weights from feedback (model() in score.py on the server).
 struct Ogrenme: Codable, Hashable {
     var geriGun: Int
     var gerekGun: Int
     var etkin: Bool
 }
 
-// Sunucudaki puan.py: uyku 0–100, yük 0–21 (kaloriden tahmin), uyku borcu ve gecelik ihtiyaç (dk).
+// From score.py: sleep 0–100, strain 0–21 (estimated from calories), sleep debt and nightly need (min).
 struct Skor: Codable, Hashable {
     var uyku: Int?
     var ihtiyacDk: Int?
@@ -51,6 +51,7 @@ struct Antrenman: Codable, Hashable {
 extension Antrenman {
     static func ad(_ tur: String) -> String {
         let s = tur.lowercased()
+        if Dil.en { return s == "high intensity interval training" ? "HIIT" : s.capitalized(with: Dil.yerel) }
         let sozluk = ["walking": "Yürüyüş", "running": "Koşu", "biking": "Bisiklet", "cycling": "Bisiklet",
                       "swimming pool": "Havuzda yüzme", "swimming open water": "Açık suda yüzme", "hiking": "Doğa yürüyüşü",
                       "strength training": "Kuvvet antrenmanı", "weightlifting": "Ağırlık", "yoga": "Yoga",
@@ -125,19 +126,17 @@ enum Tarih {
         return f
     }()
 
-    static let kisaGun: DateFormatter = {
+    private static func bicimci(_ bicim: String, _ yerel: String) -> DateFormatter {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "tr_TR")
-        f.dateFormat = "EEEEE"
+        f.locale = Locale(identifier: yerel)
+        f.dateFormat = bicim
         return f
-    }()
+    }
 
-    static let uzunGun: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "tr_TR")
-        f.dateFormat = "d MMMM EEEE"
-        return f
-    }()
+    private static let kisaTr = bicimci("EEEEE", "tr_TR"), kisaEn = bicimci("EEEEE", "en_US")
+    private static let uzunTr = bicimci("d MMMM EEEE", "tr_TR"), uzunEn = bicimci("EEEE, MMMM d", "en_US")
+    static var kisaGun: DateFormatter { Dil.en ? kisaEn : kisaTr }
+    static var uzunGun: DateFormatter { Dil.en ? uzunEn : uzunTr }
 
     static let saat: DateFormatter = {
         let f = DateFormatter()
@@ -150,17 +149,17 @@ enum Bicim {
     static func sayi(_ n: Int) -> String {
         let f = NumberFormatter()
         f.numberStyle = .decimal
-        f.locale = Locale(identifier: "tr_TR")
+        f.locale = Dil.yerel
         return f.string(from: NSNumber(value: n)) ?? "\(n)"
     }
 
     static func kisa(_ n: Int) -> String {
-        n >= 10_000 ? String(format: "%.1fB", Double(n) / 1000).replacingOccurrences(of: ".", with: ",") : sayi(n)
+        n >= 10_000 ? L(String(format: "%.1fB", Double(n) / 1000).ondalik, String(format: "%.1fk", Double(n) / 1000)) : sayi(n)
     }
 
     static func sure(_ dk: Int) -> String {
         let s = dk / 60, d = dk % 60
-        return s > 0 ? "\(s) sa \(d) dk" : "\(d) dk"
+        return s > 0 ? L("\(s) sa \(d) dk", "\(s) h \(d) min") : L("\(d) dk", "\(d) min")
     }
 }
 
@@ -230,8 +229,8 @@ final class SaglikDeposu: ObservableObject {
             return
         }
         guard !yukleniyor else { return }
-        guard var istek = Ayar.simdi.istek("/ozet?gun=30") else {
-            hata = "Ayar dosyası eksik: \(Ayar.yol)"
+        guard var istek = Ayar.simdi.istek("/summary?days=30") else {
+            hata = L("Ayar dosyası eksik: \(Ayar.yol)", "Settings file missing: \(Ayar.yol)")
             return
         }
         yukleniyor = true
@@ -240,7 +239,7 @@ final class SaglikDeposu: ObservableObject {
         do {
             let (data, cevap) = try await URLSession.shared.data(for: istek)
             guard (cevap as? HTTPURLResponse)?.statusCode == 200 else {
-                hata = "Sunucu \((cevap as? HTTPURLResponse)?.statusCode ?? 0) döndü"
+                hata = L("Sunucu \((cevap as? HTTPURLResponse)?.statusCode ?? 0) döndü", "Server returned \((cevap as? HTTPURLResponse)?.statusCode ?? 0)")
                 return
             }
             ozet = try Self.coz(data)
@@ -248,24 +247,24 @@ final class SaglikDeposu: ObservableObject {
             sonCekim = Date()
             hata = nil
         } catch {
-            hata = "Bağlanılamadı"
+            hata = L("Bağlanılamadı", "Could not connect")
         }
     }
 
-    /// Bugünün hissi (1–5): puanın kişiye göre ayarlanmasında kullanılır.
+    /// How you feel today (1–5): used to fit the score to you.
     func hisGonder(_ deger: Int) async {
-        guard !demo, let g = bugun?.gun, var istek = Ayar.simdi.istek("/geri") else { return }
+        guard !demo, let g = bugun?.gun, var istek = Ayar.simdi.istek("/feedback") else { return }
         istek.httpMethod = "POST"
         istek.httpBody = try? JSONSerialization.data(withJSONObject: ["gun": g, "kaynak": "his", "deger": deger])
         guard let (_, cevap) = try? await URLSession.shared.data(for: istek), (cevap as? HTTPURLResponse)?.statusCode == 200 else {
-            hata = "Cevap kaydedilemedi"
+            hata = L("Cevap kaydedilemedi", "Could not save your answer")
             return
         }
         await yenile()
     }
 
     func notuAc() {
-        guard let g = bugun?.gun, let klasor = Ayar.simdi.notKlasoru else { return }
+        guard let g = bugun?.gun, let klasor = Ayar.simdi.notesFolder else { return }
         let yol = URL(fileURLWithPath: NSString(string: klasor).expandingTildeInPath).appendingPathComponent("\(g).md")
         if FileManager.default.fileExists(atPath: yol.path) {
             NSWorkspace.shared.open(yol)

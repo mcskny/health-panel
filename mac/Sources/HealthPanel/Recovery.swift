@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Hazırlık skoru kartı: sunucunun hesapladığı 0–100 puanı ve bileşenlerini gösterir.
+// Recovery score card: shows the 0–100 score calculated by the server and its components.
 struct HazirlikKarti: View {
     @ObservedObject var depo: SaglikDeposu
 
@@ -8,17 +8,27 @@ struct HazirlikKarti: View {
         p >= 80 ? Renk.adim : p >= 65 ? Renk.oksijen : p >= 45 ? Renk.kalori : Renk.kalp
     }
 
-    static func oneri(_ durum: String) -> String {
-        switch durum {
-        case "Hazırsın": return "Zor konu, yoğun antrenman ya da uzun çalışma için iyi gün."
-        case "İyi": return "Normal tempoda devam; akşam erken yatmak yarını da iyi yapar."
-        case "Orta": return "Ağır antrenman yerine hafif hareket; çalışmayı kısa bloklara böl."
-        default: return "Vücut toparlanıyor: hafif yürüyüş, bol su ve erken yatış."
+    /// Shown name of the status word sent by the server.
+    static func durumAdi(_ d: String) -> String {
+        switch d {
+        case "Hazırsın": return L("Hazırsın", "Ready")
+        case "İyi": return L("İyi", "Good")
+        case "Orta": return L("Orta", "Fair")
+        default: return L("Dinlenme günü", "Rest day")
         }
     }
 
-    static let bilesenler: [(String, String)] = [("hrv", "HRV"), ("dinlenme", "Gece nabzı"), ("sicaklik", "Gece sıcaklığı"), ("uyku", "Uyku süresi"),
-                                                 ("kalite", "Uyku kalitesi"), ("yuk", "Dünkü yük")]
+    static func oneri(_ durum: String) -> String {
+        switch durum {
+        case "Hazırsın": return L("Zor konu, yoğun antrenman ya da uzun çalışma için iyi gün.", "Good day for a hard topic, intense workout, or long work session.")
+        case "İyi": return L("Normal tempoda devam; akşam erken yatmak yarını da iyi yapar.", "Keep a normal pace; going to bed early tonight helps tomorrow too.")
+        case "Orta": return L("Ağır antrenman yerine hafif hareket; çalışmayı kısa bloklara böl.", "Go for light movement instead of heavy training; break work into short blocks.")
+        default: return L("Vücut toparlanıyor: hafif yürüyüş, bol su ve erken yatış.", "Your body is recovering: light walk, plenty of water, and an early bedtime.")
+        }
+    }
+
+    static var bilesenler: [(String, String)] { [("hrv", "HRV"), ("dinlenme", L("Gece nabzı", "Night heart rate")), ("sicaklik", L("Gece sıcaklığı", "Night temperature")), ("uyku", L("Uyku süresi", "Sleep duration")),
+                                                 ("kalite", L("Uyku kalitesi", "Sleep quality")), ("yuk", L("Dünkü yük", "Yesterday's strain"))] }
 
     private func puanKutusu(_ ad: String, _ deger: String?, _ birim: String, _ oran: Double?, _ renk: Color) -> some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -41,17 +51,17 @@ struct HazirlikKarti: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    static let hisler = ["Çok kötü", "Kötü", "Orta", "İyi", "Çok iyi"]
+    static var hisler: [String] { [L("Çok kötü", "Very bad"), L("Kötü", "Bad"), L("Orta", "Okay"), L("İyi", "Good"), L("Çok iyi", "Very good")] }
     @State private var gonderilen: Int?
 
     private func hisSatiri(_ o: Ogrenme?) -> some View {
         let secili = depo.bugun?.geri?["his"]
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Bugün nasılsın?").font(.system(size: 11, weight: .semibold))
+                Text(L("Bugün nasılsın?", "How are you feeling today?")).font(.system(size: 11, weight: .semibold))
                 Spacer(minLength: 0)
                 if let o {
-                    Text(o.etkin ? "sana göre ayarlı · \(o.geriGun) gün" : o.geriGun < o.gerekGun ? "öğreniyor · \(o.geriGun)/\(o.gerekGun) gün" : "öğreniyor · \(o.geriGun) gün")
+                    Text(o.etkin ? L("sana göre ayarlı · \(o.geriGun) gün", "tuned to you · \(o.geriGun) days") : o.geriGun < o.gerekGun ? L("öğreniyor · \(o.geriGun)/\(o.gerekGun) gün", "learning · \(o.geriGun)/\(o.gerekGun) days") : L("öğreniyor · \(o.geriGun) gün", "learning · \(o.geriGun) days"))
                         .font(.system(size: 9)).foregroundStyle(.tertiary)
                 }
             }
@@ -83,12 +93,12 @@ struct HazirlikKarti: View {
                         Halka(oran: Double(h.puan) / 100, renk: r, kalinlik: 9)
                         VStack(spacing: -2) {
                             Text("\(h.puan)").font(.system(size: 26, weight: .heavy, design: .rounded)).monospacedDigit()
-                            Text("toparlanma").font(.system(size: 9)).foregroundStyle(.secondary)
+                            Text(L("toparlanma", "recovery")).font(.system(size: 9)).foregroundStyle(.secondary)
                         }
                     }
                     .frame(width: 78, height: 78)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(h.durum).font(.system(size: 17, weight: .bold, design: .rounded)).foregroundStyle(r)
+                        Text(Self.durumAdi(h.durum)).font(.system(size: 17, weight: .bold, design: .rounded)).foregroundStyle(r)
                         Text(Self.oneri(h.durum)).font(.system(size: 11)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -96,10 +106,10 @@ struct HazirlikKarti: View {
                 }
                 if let s = depo.bugun?.skor {
                     HStack(spacing: 8) {
-                        puanKutusu("Uyku", s.uyku.map { "\($0)" }, "/100", s.uyku.map { Double($0) / 100 }, Renk.uyku)
-                        puanKutusu("Yük", s.yuk.map { String(format: "%.1f", $0).replacingOccurrences(of: ".", with: ",") }, "/21",
+                        puanKutusu(L("Uyku", "Sleep"), s.uyku.map { "\($0)" }, "/100", s.uyku.map { Double($0) / 100 }, Renk.uyku)
+                        puanKutusu(L("Yük", "Strain"), s.yuk.map { String(format: "%.1f", $0).ondalik }, "/21",
                                    s.yuk.map { $0 / 21 }, Renk.kalori)
-                        puanKutusu("Uyku borcu", s.borcDk.map(Bicim.sure), "", nil, Renk.kalp)
+                        puanKutusu(L("Uyku borcu", "Sleep debt"), s.borcDk.map(Bicim.sure), "", nil, Renk.kalp)
                     }
                 }
                 VStack(spacing: 6) {
@@ -124,7 +134,7 @@ struct HazirlikKarti: View {
                 }
                 hisSatiri(h.ogrenme)
                 if h.kalibreGun < 4 {
-                    Label("HRV, gece nabzı ve sıcaklık için kişisel taban oluşuyor (\(h.kalibreGun)/4 gün); skor şimdilik uyku ve yüke dayanıyor.",
+                    Label(L("HRV, gece nabzı ve sıcaklık için kişisel taban oluşuyor (\(h.kalibreGun)/4 gün); skor şimdilik uyku ve yüke dayanıyor.", "Building a personal baseline for HRV, night heart rate, and temperature (\(h.kalibreGun)/4 days); the score is based on sleep and strain for now."),
                           systemImage: "hourglass")
                         .font(.system(size: 10)).foregroundStyle(.tertiary)
                         .fixedSize(horizontal: false, vertical: true)

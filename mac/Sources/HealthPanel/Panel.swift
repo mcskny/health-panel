@@ -32,8 +32,8 @@ struct Kart<Icerik: View>: View {
 nonisolated(unsafe) var camKullan = true
 
 extension View {
-    // İç kartlar: tek kök Liquid Glass panelinin içinde cam üstüne cam (çift kırılma) yapmadan
-    // Control Center modülleri gibi saydam, speküler kenarlı alt cam karolar olarak çizilir.
+    // Inner cards: drawn as translucent, specular-edged glass sub-tiles like Control Center modules
+    // without glass-on-glass (double refraction) inside the single root Liquid Glass panel.
     @ViewBuilder
     func camKart(vurgulu: Bool) -> some View {
         self.modifier(IcCamKaroModifier(vurgulu: vurgulu))
@@ -175,6 +175,7 @@ struct Panel: View {
     @State private var icerikYuksekligi: CGFloat = 640
     @State private var seciliZaman: Date?
     @AppStorage("camSeffaf") private var camSeffaf = true
+    @AppStorage("language") private var dil = "en"
 
     var body: some View {
         if onizleme {
@@ -208,6 +209,7 @@ struct Panel: View {
         .padding(14)
         .frame(width: 392)
         .camKap(aralik: 12)
+        .id(dil)
         .animation(.smooth(duration: 0.35), value: depo.ozet?.olusturma)
     }
 
@@ -230,7 +232,7 @@ struct Panel: View {
     var ust: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Sağlık").font(.system(size: 20, weight: .bold, design: .rounded))
+                Text(L("Sağlık", "Health")).font(.system(size: 20, weight: .bold, design: .rounded))
                 Text(Tarih.uzunGun.string(from: Date())).font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer()
@@ -239,7 +241,7 @@ struct Panel: View {
                     .rotationEffect(.degrees(depo.yukleniyor ? 360 : 0))
                     .animation(depo.yukleniyor ? .linear(duration: 1).repeatForever(autoreverses: false) : .default, value: depo.yukleniyor)
             }
-            .buttonStyle(.plain).foregroundStyle(.secondary).help("Yenile")
+            .buttonStyle(.plain).foregroundStyle(.secondary).help(L("Yenile", "Refresh"))
         }
     }
 
@@ -247,7 +249,7 @@ struct Panel: View {
         depo.bugun?.adimSaatlik.map { $0.filter { $0 >= 100 }.count }
     }
 
-    // Sarı halka: nabız temelli aktif dakika (sunucu hesaplar); yoksa kayıtlı antrenman süresi.
+    // Yellow ring: heart-rate-based active minutes (computed by the server); otherwise logged workout duration.
     var antrenmanDk: Int {
         max(depo.bugun?.aktifDk ?? 0, (depo.bugun?.antrenman ?? []).reduce(0) { $0 + $1.dk })
     }
@@ -260,18 +262,18 @@ struct Panel: View {
         let uykuDk = u?.uykuDk
         let uykuHedefSa = max(1, depo.uykuHedefiDk / 60)
         let satirlar: [(String, String, Color, Color, Color, Double, String)] = [
-            ("Hareket", "flame.fill", SaatRenk.kalori, SaatRenk.kaloriSon,
+            (L("Hareket", "Move"), "flame.fill", SaatRenk.kalori, SaatRenk.kaloriSon,
              Color(red: 1.0, green: 0.42, blue: 0.34),
              Double(kcal) / Double(max(depo.kaloriHedefi, 1)),
              "\(kcal)/\(depo.kaloriHedefi) kcal"),
-            ("Adım", "figure.walk", SaatRenk.antrenman, SaatRenk.antrenmanSon,
+            (L("Adım", "Steps"), "figure.walk", SaatRenk.antrenman, SaatRenk.antrenmanSon,
              Color(red: 1.0, green: 0.82, blue: 0.24),
              Double(adim) / Double(max(depo.adimHedefi, 1)),
              "\(Bicim.sayi(adim))/\(Bicim.sayi(depo.adimHedefi))"),
-            ("Uyku", "moon.fill", SaatRenk.aktifSaat, SaatRenk.aktifSaatSon,
+            (L("Uyku", "Sleep"), "moon.fill", SaatRenk.aktifSaat, SaatRenk.aktifSaatSon,
              Color(red: 0.34, green: 0.78, blue: 1.0),
              Double(uykuDk ?? 0) / Double(max(depo.uykuHedefiDk, 1)),
-             uykuDk.map { "\(Bicim.sure($0))/\(uykuHedefSa) sa" } ?? "– / \(uykuHedefSa) sa"),
+             uykuDk.map { L("\(Bicim.sure($0))/\(uykuHedefSa) sa", "\(Bicim.sure($0))/\(uykuHedefSa) h") } ?? L("– / \(uykuHedefSa) sa", "– / \(uykuHedefSa) h")),
         ]
         return HStack(spacing: 18) {
             UcHalka(
@@ -316,7 +318,7 @@ struct Panel: View {
         let u = depo.sonUyku
         switch id {
         case "adim":
-            Karo(baslik: "Adım", simge: "figure.walk", renk: SaatRenk.aktifSaat) {
+            Karo(baslik: L("Adım", "Steps"), simge: "figure.walk", renk: SaatRenk.aktifSaat) {
                 BuyukDeger(deger: Bicim.sayi(g?.adim ?? 0))
                 GeometryReader { geo in
                     let oran = min(Double(g?.adim ?? 0) / Double(max(depo.adimHedefi, 1)), 1)
@@ -326,12 +328,12 @@ struct Panel: View {
                     }
                 }
                 .frame(height: 5)
-                Text("hedef \(Bicim.sayi(depo.adimHedefi))").font(.system(size: 9)).foregroundStyle(.tertiary)
+                Text(L("hedef \(Bicim.sayi(depo.adimHedefi))", "goal \(Bicim.sayi(depo.adimHedefi))")).font(.system(size: 9)).foregroundStyle(.tertiary)
             }
         case "uyku":
-            Karo(baslik: "Uyku", simge: "moon.fill", renk: Renk.uyku) {
+            Karo(baslik: L("Uyku", "Sleep"), simge: "moon.fill", renk: Renk.uyku) {
                 if let dk = u?.uykuDk {
-                    BuyukDeger(deger: "\(dk / 60)", birim: "sa \(dk % 60) dk")
+                    BuyukDeger(deger: "\(dk / 60)", birim: L("sa \(dk % 60) dk", "h \(dk % 60) min"))
                     if let evre = u?.uykuEvre, !evre.isEmpty {
                         let sirali = Renk.evreSirasi.compactMap { k in evre[k].map { (k, $0) } }
                         let toplam = max(sirali.reduce(0) { $0 + $1.1 }, 1)
@@ -346,11 +348,11 @@ struct Panel: View {
                     }
                 } else {
                     BuyukDeger(deger: "--", renk: .secondary)
-                    Text("saat bağlanınca").font(.system(size: 9)).foregroundStyle(.tertiary)
+                    Text(L("saat bağlanınca", "when watch connects")).font(.system(size: 9)).foregroundStyle(.tertiary)
                 }
             }
         case "nabiz":
-            Karo(baslik: "Nabız", simge: "heart.fill", renk: Renk.kalp) {
+            Karo(baslik: L("Nabız", "Heart Rate"), simge: "heart.fill", renk: Renk.kalp) {
                 if let canli {
                     NabizKaroIcerigi(canli: canli, gun: g)
                 } else {
@@ -358,21 +360,21 @@ struct Panel: View {
                 }
             }
         case "oksijen":
-            Karo(baslik: "Kan oksijeni", simge: "drop.fill", renk: Renk.oksijen) {
+            Karo(baslik: L("Kan oksijeni", "Blood Oxygen"), simge: "drop.fill", renk: Renk.oksijen) {
                 BuyukDeger(deger: g?.spo2.map { "\($0)" } ?? "--", birim: g?.spo2 == nil ? nil : "%", renk: g?.spo2 == nil ? .secondary : .primary)
-                Text(g?.hrv.map { "HRV \($0) ms" } ?? "saat bağlanınca").font(.system(size: 9)).foregroundStyle(.tertiary)
+                Text(g?.hrv.map { "HRV \($0) ms" } ?? L("saat bağlanınca", "when watch connects")).font(.system(size: 9)).foregroundStyle(.tertiary)
             }
         case "mesafe":
-            Karo(baslik: "Mesafe", simge: "location.fill", renk: Renk.adim) {
-                BuyukDeger(deger: g?.mesafeKm.map { String(format: "%.2f", $0).replacingOccurrences(of: ".", with: ",") } ?? "--", birim: "km")
+            Karo(baslik: L("Mesafe", "Distance"), simge: "location.fill", renk: Renk.adim) {
+                BuyukDeger(deger: g?.mesafeKm.map { String(format: "%.2f", $0).ondalik } ?? "--", birim: "km")
                 if let k = g?.kat {
-                    Label("\(k) kat çıkıldı", systemImage: "stairs").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Label(L("\(k) kat çıkıldı", "\(k) floors climbed"), systemImage: "stairs").font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             }
         case "sicaklik":
-            Karo(baslik: "Bilek sıcaklığı", simge: "thermometer.medium", renk: Renk.kalori) {
+            Karo(baslik: L("Bilek sıcaklığı", "Wrist Temperature"), simge: "thermometer.medium", renk: Renk.kalori) {
                 if let seri = g?.sicaklikSeri, !seri.isEmpty {
-                    BuyukDeger(deger: String(format: "%.1f", seri.last?.v ?? 0).replacingOccurrences(of: ".", with: ","), birim: "°C")
+                    BuyukDeger(deger: String(format: "%.1f", seri.last?.v ?? 0).ondalik, birim: "°C")
                     Chart {
                         ForEach(Array(seri.suffix(48).enumerated()), id: \.offset) { i, n in
                             AreaMark(x: .value("i", i), yStart: .value("alt", (seri.suffix(48).map(\.v).min() ?? 30) - 0.3), yEnd: .value("°C", n.v))
@@ -388,7 +390,7 @@ struct Panel: View {
                     .frame(height: 20)
                 } else {
                     BuyukDeger(deger: "--", renk: .secondary)
-                    Text("saat bağlanınca").font(.system(size: 9)).foregroundStyle(.tertiary)
+                    Text(L("saat bağlanınca", "when watch connects")).font(.system(size: 9)).foregroundStyle(.tertiary)
                 }
             }
         default: EmptyView()
@@ -399,22 +401,22 @@ struct Panel: View {
         let g = depo.bugun
         let adim = g?.adim ?? 0
         let oran = Double(adim) / Double(max(depo.adimHedefi, 1))
-        return Kart(baslik: "Hareket", simge: "figure.walk", renk: Renk.adim, sag: "hedef \(Bicim.sayi(depo.adimHedefi))") {
+        return Kart(baslik: L("Hareket", "Move"), simge: "figure.walk", renk: Renk.adim, sag: L("hedef \(Bicim.sayi(depo.adimHedefi))", "goal \(Bicim.sayi(depo.adimHedefi))")) {
             HStack(spacing: 18) {
                 ZStack {
                     Halka(oran: oran, renk: Renk.adim, kalinlik: 13)
                     VStack(spacing: 0) {
                         Text(Bicim.sayi(adim)).font(.system(size: 19, weight: .bold, design: .rounded)).monospacedDigit()
                             .contentTransition(.numericText(value: Double(adim)))
-                        Text("adım").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Text(L("adım", "steps")).font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                 }
                 .frame(width: 104, height: 104)
                 VStack(alignment: .leading, spacing: 12) {
                     Deger(simge: "location.fill", renk: Renk.oksijen,
-                          deger: g?.mesafeKm.map { String(format: "%.2f km", $0).replacingOccurrences(of: ".", with: ",") } ?? "–", etiket: "mesafe")
-                    Deger(simge: "flame.fill", renk: Renk.kalori, deger: g?.aktifKcal.map { "\($0) kcal" } ?? "–", etiket: "aktif kalori")
-                    Deger(simge: "percent", renk: Renk.adim, deger: "%\(Int((oran * 100).rounded()))", etiket: "hedefin")
+                          deger: g?.mesafeKm.map { String(format: "%.2f km", $0).ondalik } ?? "–", etiket: L("mesafe", "distance"))
+                    Deger(simge: "flame.fill", renk: Renk.kalori, deger: g?.aktifKcal.map { "\($0) kcal" } ?? "–", etiket: L("aktif kalori", "active calories"))
+                    Deger(simge: "percent", renk: Renk.adim, deger: L("%\(Int((oran * 100).rounded()))", "\(Int((oran * 100).rounded()))%"), etiket: L("hedefin", "of goal"))
                 }
                 Spacer(minLength: 0)
             }
@@ -440,13 +442,13 @@ struct Panel: View {
 
     var uykuKarti: some View {
         let g = depo.sonUyku
-        return Kart(baslik: "Uyku", simge: "moon.zzz.fill", renk: Renk.uyku,
+        return Kart(baslik: L("Uyku", "Sleep"), simge: "moon.zzz.fill", renk: Renk.uyku,
                     sag: g.flatMap { u in Tarih.coz(u.uykuBas).flatMap { b in Tarih.coz(u.uykuBit).map { "\(Tarih.saat.string(from: b)) → \(Tarih.saat.string(from: $0))" } } }) {
             if let g, let dk = g.uykuDk {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(Bicim.sure(dk)).font(.system(size: 24, weight: .bold, design: .rounded))
                     let fark = dk - depo.uykuHedefiDk
-                    Text(fark >= 0 ? "hedefin üstünde" : "\(Bicim.sure(-fark)) eksik")
+                    Text(fark >= 0 ? L("hedefin üstünde", "above goal") : L("\(Bicim.sure(-fark)) eksik", "\(Bicim.sure(-fark)) short"))
                         .font(.system(size: 11)).foregroundStyle(fark >= 0 ? Renk.adim : .secondary)
                 }
                 if let evre = g.uykuEvre, !evre.isEmpty {
@@ -466,25 +468,25 @@ struct Panel: View {
                         ForEach(sirali, id: \.0) { k, v in
                             HStack(spacing: 6) {
                                 Circle().fill(Renk.evre(k)).frame(width: 7, height: 7)
-                                Text(k == "REM" ? k : k.capitalized(with: Locale(identifier: "tr_TR"))).font(.system(size: 11)).foregroundStyle(.secondary)
+                                Text(k == "REM" ? k : k.capitalized(with: Dil.yerel)).font(.system(size: 11)).foregroundStyle(.secondary)
                                 Spacer(minLength: 2)
                                 Text(Bicim.sure(v)).font(.system(size: 11, weight: .medium)).monospacedDigit()
-                                Text("%\(v * 100 / toplam)").font(.system(size: 10)).foregroundStyle(.tertiary).monospacedDigit().frame(width: 30, alignment: .trailing)
+                                Text(L("%\(v * 100 / toplam)", "\(v * 100 / toplam)%")).font(.system(size: 10)).foregroundStyle(.tertiary).monospacedDigit().frame(width: 30, alignment: .trailing)
                             }
                             .padding(.trailing, 8)
                         }
                     }
                 }
             } else {
-                BosDurum(yazi: "Saat bağlanınca uykun burada görünecek")
+                BosDurum(yazi: L("Saat bağlanınca uykun burada görünecek", "Your sleep will appear here when your watch connects"))
             }
         }
     }
 
     var kalpKarti: some View {
         let g = depo.bugun
-        return Kart(baslik: "Kalp", simge: "heart.fill", renk: Renk.kalp,
-                    sag: g?.nabizOrt.map { "ort \($0) bpm" }) {
+        return Kart(baslik: L("Kalp", "Heart"), simge: "heart.fill", renk: Renk.kalp,
+                    sag: g?.nabizOrt.map { L("ort \($0) bpm", "avg \($0) bpm") }) {
             if let seri = g?.nabizSeri, !seri.isEmpty {
                 let noktalar = seri.compactMap { n in Tarih.coz(n.t).map { ($0, n.v) } }
                 let taban = max((noktalar.map(\.1).min() ?? 40) - 8, 0)
@@ -533,25 +535,25 @@ struct Panel: View {
                 }
                 .frame(height: 92)
             } else {
-                BosDurum(yazi: "Saat bağlanınca nabzın burada görünecek")
+                BosDurum(yazi: L("Saat bağlanınca nabzın burada görünecek", "Your heart rate will appear here when your watch connects"))
             }
             HStack {
-                Deger(simge: "bed.double.fill", renk: Renk.kalp, deger: g?.dinlenme.map { "\($0)" } ?? "–", etiket: "dinlenme")
+                Deger(simge: "bed.double.fill", renk: Renk.kalp, deger: g?.dinlenme.map { "\($0)" } ?? "–", etiket: L("dinlenme", "resting"))
                 Spacer()
                 Deger(simge: "waveform.path.ecg", renk: Renk.uyku, deger: g?.hrv.map { "\($0) ms" } ?? "–", etiket: "HRV")
                 Spacer()
-                Deger(simge: "lungs.fill", renk: Renk.oksijen, deger: g?.spo2.map { "%\($0)" } ?? "–", etiket: "oksijen")
+                Deger(simge: "lungs.fill", renk: Renk.oksijen, deger: g?.spo2.map { L("%\($0)", "\($0)%") } ?? "–", etiket: L("oksijen", "oxygen"))
             }
         }
     }
 
     func antrenmanKarti(_ liste: [Antrenman]) -> some View {
-        Kart(baslik: "Antrenman", simge: "figure.run", renk: Renk.kalori) {
+        Kart(baslik: L("Antrenman", "Workout"), simge: "figure.run", renk: Renk.kalori) {
             ForEach(liste, id: \.self) { a in
                 HStack {
                     Text(Antrenman.ad(a.tur)).font(.system(size: 13, weight: .medium))
                     Spacer()
-                    Text([Bicim.sure(a.dk), a.km.map { String(format: "%.2f km", $0).replacingOccurrences(of: ".", with: ",") }, a.nabiz.map { "♥ \($0)" }]
+                    Text([Bicim.sure(a.dk), a.km.map { String(format: "%.2f km", $0).ondalik }, a.nabiz.map { "♥ \($0)" }]
                         .compactMap { $0 }.joined(separator: " · "))
                         .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
                 }
@@ -562,29 +564,36 @@ struct Panel: View {
     var alt: some View {
         HStack(spacing: 10) {
             if depo.demo {
-                Label("Demo veriler", systemImage: "sparkles").foregroundStyle(.orange)
+                Label(L("Demo veriler", "Demo data"), systemImage: "sparkles").foregroundStyle(.orange)
             } else if let hata = depo.hata {
                 Label(hata, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             } else if let s = depo.sonCekim {
-                Text("Güncellendi \(Tarih.saat.string(from: s))").foregroundStyle(.tertiary)
+                Text(L("Güncellendi \(Tarih.saat.string(from: s))", "Updated \(Tarih.saat.string(from: s))")).foregroundStyle(.tertiary)
             }
             Spacer()
-            if !duzenleniyor { Button("Düzenle") { withAnimation(.smooth) { duzenleniyor = true } }.buttonStyle(.plain).foregroundStyle(.secondary) }
-            if Ayar.simdi.notKlasoru != nil { Button("Notu aç") { depo.notuAc() }.buttonStyle(.plain).foregroundStyle(.secondary) }
+            if !onizleme { GuncellemeDugmesi() }
+            if !duzenleniyor { Button(L("Düzenle", "Edit")) { withAnimation(.smooth) { duzenleniyor = true } }.buttonStyle(.plain).foregroundStyle(.secondary) }
+            if Ayar.simdi.notesFolder != nil { Button(L("Notu aç", "Open note")) { depo.notuAc() }.buttonStyle(.plain).foregroundStyle(.secondary) }
             Menu {
-                Stepper("Adım hedefi: \(Bicim.sayi(depo.adimHedefi))", value: $depo.adimHedefi, in: 2000...30000, step: 1000)
-                Stepper("Kalori hedefi: \(depo.kaloriHedefi) kcal", value: $depo.kaloriHedefi, in: 100...1500, step: 50)
-                Stepper("Antrenman hedefi: \(depo.antrenmanHedefiDk) dk", value: $depo.antrenmanHedefiDk, in: 5...180, step: 5)
-                Stepper("Aktif saat hedefi: \(depo.aktifSaatHedefi)", value: $depo.aktifSaatHedefi, in: 4...16)
-                Stepper("Uyku hedefi: \(Bicim.sure(depo.uykuHedefiDk))", value: $depo.uykuHedefiDk, in: 300...600, step: 30)
+                Stepper(L("Adım hedefi: \(Bicim.sayi(depo.adimHedefi))", "Step goal: \(Bicim.sayi(depo.adimHedefi))"), value: $depo.adimHedefi, in: 2000...30000, step: 1000)
+                Stepper(L("Kalori hedefi: \(depo.kaloriHedefi) kcal", "Calorie goal: \(depo.kaloriHedefi) kcal"), value: $depo.kaloriHedefi, in: 100...1500, step: 50)
+                Stepper(L("Antrenman hedefi: \(depo.antrenmanHedefiDk) dk", "Workout goal: \(depo.antrenmanHedefiDk) min"), value: $depo.antrenmanHedefiDk, in: 5...180, step: 5)
+                Stepper(L("Aktif saat hedefi: \(depo.aktifSaatHedefi)", "Active hours goal: \(depo.aktifSaatHedefi)"), value: $depo.aktifSaatHedefi, in: 4...16)
+                Stepper(L("Uyku hedefi: \(Bicim.sure(depo.uykuHedefiDk))", "Sleep goal: \(Bicim.sure(depo.uykuHedefiDk))"), value: $depo.uykuHedefiDk, in: 300...600, step: 30)
                 Divider()
-                Toggle("Şeffaf Liquid Glass", isOn: $camSeffaf)
-                Toggle("Demo veriler", isOn: $depo.demo)
+                Toggle(L("Şeffaf Liquid Glass", "Clear Liquid Glass"), isOn: $camSeffaf)
+                Toggle(L("Demo veriler", "Demo data"), isOn: $depo.demo)
+                Picker("Language / Dil", selection: $dil) {
+                    Text("English").tag("en")
+                    Text("Türkçe").tag("tr")
+                }
                 if let canli {
                     CanliNabizAyarlari(canli: canli)
                 }
                 Divider()
-                Button("Çıkış") { NSApplication.shared.terminate(nil) }
+                GuncellemeMenusu()
+                Divider()
+                Button(L("Çıkış", "Quit")) { NSApplication.shared.terminate(nil) }
             } label: {
                 Image(systemName: "gearshape.fill")
             }
@@ -604,15 +613,15 @@ struct TrendKarti: View {
 
     static func evreAdi(_ k: String) -> String {
         switch k {
-        case "derin": return "Derin uyku"
-        case "hafif": return "Hafif uyku"
-        case "REM": return "REM uykusu"
-        case "uyku": return "Uyku"
-        default: return k.prefix(1).uppercased(with: Locale(identifier: "tr_TR")) + k.dropFirst()
+        case "derin": return L("Derin uyku", "Deep sleep")
+        case "hafif": return L("Hafif uyku", "Light sleep")
+        case "REM": return L("REM uykusu", "REM sleep")
+        case "uyku": return L("Uyku", "Sleep")
+        default: return k.prefix(1).uppercased(with: Dil.yerel) + k.dropFirst()
         }
     }
 
-    /// Çubuğun tabanından 'saat' yükseklikteki evre; çubuğun üstündeyse nil.
+    /// Stage at height 'saat' from the bottom of the bar; nil if above the bar.
     static func evreBul(_ evre: [String: Int], saat: Double) -> String? {
         var ust = 0.0
         guard saat >= 0 else { return nil }
@@ -624,7 +633,7 @@ struct TrendKarti: View {
         return nil
     }
 
-    /// Farenin altındaki geceyi ve evreyi seçer; çubuk alanının dışında seçimi kaldırır.
+    /// Selects the night and stage under the pointer; clears the selection outside the plot area.
     func isaretle(_ p: CGPoint, _ grafik: ChartProxy, _ geo: GeometryProxy) {
         guard let cerceve = grafik.plotFrame.map({ geo[$0] }), cerceve.contains(p),
               let gun = grafik.value(atX: p.x - cerceve.minX, as: String.self) else {
@@ -647,7 +656,7 @@ struct TrendKarti: View {
         let renk = sekme == 0 ? Renk.uyku : sekme == 1 ? Renk.adim : Renk.kalp
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 4) {
-                ForEach(Array(["Uyku", "Adım", "Nabız"].enumerated()), id: \.offset) { i, ad in
+                ForEach(Array([L("Uyku", "Sleep"), L("Adım", "Steps"), L("Nabız", "Heart Rate")].enumerated()), id: \.offset) { i, ad in
                     let secili = sekme == i
                     Text(ad)
                         .font(.system(size: 12, weight: secili ? .semibold : .medium))
@@ -662,7 +671,7 @@ struct TrendKarti: View {
                         .onTapGesture { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { sekme = i; seciliGun = nil; seciliEvre = nil } }
                 }
                 Spacer()
-                Text(sekme == 2 ? "30 gün" : "7 gün").font(.system(size: 11)).foregroundStyle(.tertiary)
+                Text(sekme == 2 ? L("30 gün", "30 days") : L("7 gün", "7 days")).font(.system(size: 11)).foregroundStyle(.tertiary)
             }
             trendBasligi(renk: renk)
             Group {
@@ -690,19 +699,19 @@ struct TrendKarti: View {
             case 0:
                 if let g = secili, let k = seciliEvre, let dk = g.uykuEvre?[k] {
                     let toplam = max(g.uykuEvre?.values.reduce(0, +) ?? 0, 1)
-                    return ("\(Self.evreAdi(k)) \(Bicim.sure(dk))", "\(Tarih.uzunGun.string(from: g.tarih)) · %\(dk * 100 / toplam)")
+                    return ("\(Self.evreAdi(k)) \(Bicim.sure(dk))", L("\(Tarih.uzunGun.string(from: g.tarih)) · %\(dk * 100 / toplam)", "\(Tarih.uzunGun.string(from: g.tarih)) · \(dk * 100 / toplam)%"))
                 }
-                if let g = secili { return (g.uykuDk.map(Bicim.sure) ?? "veri yok", Tarih.uzunGun.string(from: g.tarih)) }
+                if let g = secili { return (g.uykuDk.map(Bicim.sure) ?? L("veri yok", "no data"), Tarih.uzunGun.string(from: g.tarih)) }
                 let u = depo.son7.compactMap(\.uykuDk)
-                return (u.isEmpty ? "–" : Bicim.sure(u.reduce(0, +) / u.count), "gecelik ortalama uyku")
+                return (u.isEmpty ? "–" : Bicim.sure(u.reduce(0, +) / u.count), L("gecelik ortalama uyku", "avg sleep per night"))
             case 1:
                 if let g = secili { return (Bicim.sayi(g.adim ?? 0), Tarih.uzunGun.string(from: g.tarih)) }
                 let a = depo.son7.compactMap(\.adim)
-                return (a.isEmpty ? "–" : Bicim.sayi(a.reduce(0, +) / a.count), "günlük ortalama adım")
+                return (a.isEmpty ? "–" : Bicim.sayi(a.reduce(0, +) / a.count), L("günlük ortalama adım", "avg steps per day"))
             default:
-                if let g = secili { return (g.dinlenme.map { "\($0) bpm" } ?? "veri yok", Tarih.uzunGun.string(from: g.tarih)) }
+                if let g = secili { return (g.dinlenme.map { "\($0) bpm" } ?? L("veri yok", "no data"), Tarih.uzunGun.string(from: g.tarih)) }
                 let d = depo.son30.compactMap(\.dinlenme)
-                return (d.isEmpty ? "–" : "\(d.reduce(0, +) / d.count) bpm", "ortalama dinlenme nabzı")
+                return (d.isEmpty ? "–" : "\(d.reduce(0, +) / d.count) bpm", L("ortalama dinlenme nabzı", "avg resting heart rate"))
             }
         }()
         VStack(alignment: .leading, spacing: 1) {
@@ -718,7 +727,7 @@ struct TrendKarti: View {
             AxisValueLabel {
                 if let s = v.as(String.self), let d = Tarih.gun.date(from: s) {
                     let bugun = s == depo.bugun?.gun
-                    Text(bugun ? "Bugün" : Tarih.kisaGun.string(from: d))
+                    Text(bugun ? L("Bugün", "Today") : Tarih.kisaGun.string(from: d))
                         .font(.system(size: 9, weight: bugun ? .bold : .regular))
                         .foregroundStyle(bugun ? Color.primary : Color.secondary)
                 }
@@ -746,7 +755,7 @@ struct TrendKarti: View {
                 .foregroundStyle(Renk.adim.opacity(0.45))
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
                 .annotation(position: .top, alignment: .trailing, spacing: 2) {
-                    Text("hedef").font(.system(size: 8, weight: .medium)).foregroundStyle(Renk.adim.opacity(0.8))
+                    Text(L("hedef", "goal")).font(.system(size: 8, weight: .medium)).foregroundStyle(Renk.adim.opacity(0.8))
                 }
         }
         .chartYScale(domain: 0...tepe)
@@ -777,7 +786,7 @@ struct TrendKarti: View {
                 .foregroundStyle(Renk.uyku.opacity(0.5))
                 .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 4]))
                 .annotation(position: .top, alignment: .trailing, spacing: 2) {
-                    Text("hedef").font(.system(size: 8, weight: .medium)).foregroundStyle(Renk.uyku.opacity(0.9))
+                    Text(L("hedef", "goal")).font(.system(size: 8, weight: .medium)).foregroundStyle(Renk.uyku.opacity(0.9))
                 }
         }
         .chartYScale(domain: 0...tepe)
@@ -799,7 +808,7 @@ struct TrendKarti: View {
             if noktalar.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "heart.text.square").font(.system(size: 22)).foregroundStyle(Renk.kalp.opacity(0.5))
-                    Text("Saat bağlanınca 30 günlük dinlenme nabzın burada görünecek")
+                    Text(L("Saat bağlanınca 30 günlük dinlenme nabzın burada görünecek", "Your 30-day resting heart rate will appear here when your watch connects"))
                         .font(.system(size: 11)).foregroundStyle(.tertiary).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -851,7 +860,7 @@ struct CanliNabizDegeri: View {
             HStack(spacing: 4) {
                 Circle().fill(Renk.kalp).frame(width: 6, height: 6)
                     .scaleEffect(atis ? 1.4 : 0.8).opacity(atis ? 1 : 0.5)
-                Text("CANLI").font(.system(size: 9, weight: .heavy)).foregroundStyle(Renk.kalp)
+                Text(L("CANLI", "LIVE")).font(.system(size: 9, weight: .heavy)).foregroundStyle(Renk.kalp)
             }
             .onAppear {
                 withAnimation(.easeInOut(duration: 60.0 / Double(max(canli.bpm ?? 60, 30))).repeatForever(autoreverses: true)) { atis = true }
@@ -864,14 +873,14 @@ struct CanliNabizAyarlari: View {
     @ObservedObject var canli: CanliNabiz
 
     var body: some View {
-        Toggle("Canlı nabız (Bluetooth)", isOn: $canli.acik)
-        Toggle("Canlı nabız demosu", isOn: $canli.demo)
-        Stepper("Kalp simgesi eşiği: \(canli.esik) bpm", value: $canli.esik, in: 70...180, step: 5)
-        Text("Durum: \(canli.durum)\(canli.cihazAdi.map { " · \($0)" } ?? "")")
+        Toggle(L("Canlı nabız (Bluetooth)", "Live heart rate (Bluetooth)"), isOn: $canli.acik)
+        Toggle(L("Canlı nabız demosu", "Live heart rate demo"), isOn: $canli.demo)
+        Stepper(L("Kalp simgesi eşiği: \(canli.esik) bpm", "Heart icon threshold: \(canli.esik) bpm"), value: $canli.esik, in: 70...180, step: 5)
+        Text(L("Durum: \(canli.durum)\(canli.cihazAdi.map { " · \($0)" } ?? "")", "Status: \(canli.durum)\(canli.cihazAdi.map { " · \($0)" } ?? "")"))
     }
 }
 
-// Canlı nabız varsa onu, yoksa (bağlantı kopunca da) günün nabız eğrisini gösterir; canli'yi izlediği için anında geçer.
+// Shows live heart rate when available, otherwise today's heart rate curve (including on disconnect); observes `canli` so it switches instantly.
 struct NabizKaroIcerigi: View {
     @ObservedObject var canli: CanliNabiz
     let gun: Gun?
@@ -903,7 +912,7 @@ struct GunlukNabiz: View {
             .frame(height: 20)
         } else {
             BuyukDeger(deger: "--", renk: .secondary)
-            Text(gun?.dinlenme.map { "dinlenme \($0)" } ?? "saat bağlanınca").font(.system(size: 9)).foregroundStyle(.tertiary)
+            Text(gun?.dinlenme.map { L("dinlenme \($0)", "resting \($0)") } ?? L("saat bağlanınca", "when watch connects")).font(.system(size: 9)).foregroundStyle(.tertiary)
         }
     }
 }

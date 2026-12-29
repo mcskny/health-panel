@@ -1,7 +1,7 @@
 import Foundation
 
 enum Demo {
-    // Bugüne göre 30 günlük gerçekçi sahte veri üretir; her gün aynı tohumla aynı sonucu verir.
+    // Makes 30 days of realistic fake data up to today; the same day always gives the same result.
     static func ozet() -> Ozet {
         var rng = Tohum(Int(Date().timeIntervalSince1970 / 86400))
         let tz = TimeZone(identifier: "Europe/Istanbul")!

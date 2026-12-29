@@ -2,7 +2,7 @@ import AppKit
 import Charts
 import SwiftUI
 
-// Huawei Health tarzı üç açık yay: kırmızı-turuncu Hareket (kcal), amber-sarı Adım, mavi Uyku.
+// Three open arcs in the style of Huawei Health: red Move (kcal), amber Steps, blue Sleep.
 enum SaatRenk {
     static let kalori = Color(red: 1.0, green: 0.22, blue: 0.20)
     static let kaloriSon = Color(red: 1.0, green: 0.40, blue: 0.14)
@@ -27,7 +27,7 @@ struct UcHalka: View {
     var kalinlik: CGFloat = 13
     var aralik: CGFloat = 3
 
-    private let aciklik: Double = 0.75 // 270° alt kısmı açık yay (135° -> 45°)
+    private let aciklik: Double = 0.75 // 270° arc, open at the bottom (135° -> 45°)
     private let baslangicAci: Double = 135.0
     @State private var carpan: Double = 0
 
@@ -120,8 +120,8 @@ struct BuyukDeger: View {
     }
 }
 
-// MenuBarExtra penceresinin tüm üst katmanlarındaki arka plan kardeşlerini (NSVisualEffectView /
-// NSGlassEffectView / popover çerçevesi) gizler; contentView içine girmez.
+// Hides the background siblings (NSVisualEffectView / NSGlassEffectView / popover frame) in the layers
+// above the MenuBarExtra window content; does not go inside contentView.
 struct SeffafPencere: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let v = NSView()

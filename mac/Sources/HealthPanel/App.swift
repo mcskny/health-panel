@@ -2,9 +2,9 @@ import AppKit
 import SwiftUI
 
 @main
-struct SaglikMenuUygulamasi: App {
-    // Nesneler burada yalnız tutulur, gözlenmez: saniyelik nabız değişimi tüm sahneyi
-    // (ve paneli) yeniden çizmesin diye gözlem alt görünümlerde yapılır.
+struct HealthPanelApp: App {
+    // Objects are only held here, not observed: per-second heart rate changes shouldn't redraw
+    // the entire scene (and panel), so observation happens in child views.
     @State private var depo = SaglikDeposu()
     @State private var canli = CanliNabiz.shared
     @State private var masa = MasaBasi()
@@ -49,7 +49,7 @@ struct MenuEtiketi: View {
 
 @MainActor
 enum Onizleme {
-    // Demo veriyle günün farklı saatlerinde hangi önerilerin çıktığını yazar (kural testi).
+    // Prints which tips appear at different times of day using demo data (rule test).
     static func mesajlar() {
         camKullan = false
         let depo = SaglikDeposu(ornek: Demo.ozet())
@@ -57,18 +57,18 @@ enum Onizleme {
         for (s, dk) in [(3, 0), (8, 25), (14, 55), (19, 10), (22, 40)] {
             let t = cal.date(bySettingHour: s, minute: 30, second: 0, of: Date())!
             let d = Ozetleyici.gunluk(depo: depo, simdi: t, masaDk: dk)
-            print("== \(s):30, masa \(dk) dk → \(d.baslik) [\(d.altBaslik)]")
-            for o in d.oneriler { print("   [\(o.oncelik)] \(o.id): \(o.baslik) · \(o.veri.count) veri") }
+            print("== \(s):30, desk \(dk) min → \(d.baslik) [\(d.altBaslik)]")
+            for o in d.oneriler { print("   [\(o.oncelik)] \(o.id): \(o.baslik) · \(o.veri.count) data") }
         }
     }
 
     static func calistir(girdi: String, cikti: String) {
         guard let ozet = girdi == "demo" ? Demo.ozet() : FileManager.default.contents(atPath: girdi).flatMap({ try? SaglikDeposu.coz($0) }) else {
-            print("örnek veri okunamadı"); return
+            print("could not read sample data"); return
         }
         camKullan = false
         let depo = SaglikDeposu(ornek: ozet)
-        if Ayar.simdi.enlem != nil {   // hava satırı da görüntüye girsin
+        if Ayar.simdi.latitude != nil {   // include the weather row in the rendered image too
             let son = Date().addingTimeInterval(8)
             while HavaDurumu.shared.anlik == nil && Date() < son { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
         }
@@ -79,18 +79,18 @@ enum Onizleme {
         r.scale = 2
         guard let img = r.nsImage, let tiff = img.tiffRepresentation,
               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
-            print("çizilemedi"); return
+            print("could not render"); return
         }
         try? png.write(to: URL(fileURLWithPath: cikti))
-        print("yazıldı \(cikti)")
+        print("wrote \(cikti)")
     }
 }
 
 enum KalpEtiketi {
     static let kirmizi = NSColor(red: 1.0, green: 0.18, blue: 0.30, alpha: 1)
 
-    // Menü çubuğu etiketleri tek renk çizilir; renkli kalp için şablon olmayan bir görüntü üretir.
-    // faz 0 = beyaz ve küçük, 1 = kırmızı ve büyük; aradaki değerler yumuşak geçiş verir.
+    // Menu bar labels are drawn monochrome; generates a non-template image for a colored heart.
+    // faz 0 = white and small, 1 = red and large; intermediate values give a smooth transition.
     @MainActor private static var onbellek: [String: NSImage] = [:]
 
     @MainActor
@@ -111,7 +111,7 @@ enum KalpEtiketi {
             .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold),
             .foregroundColor: NSColor.white.blended(withFraction: f * 0.85, of: kirmizi) ?? .white,
         ])
-        let kalp = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: "nabız")!
+        let kalp = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: L("nabız", "heart rate"))!
             .withSymbolConfiguration(.init(pointSize: boy, weight: .bold).applying(.init(paletteColors: [renk])))!
         let genislik = 18 + yazi.size().width
         let img = NSImage(size: NSSize(width: genislik, height: 18), flipped: false) { _ in

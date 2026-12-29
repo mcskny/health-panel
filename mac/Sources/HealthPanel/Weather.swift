@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 
-// Ayar dosyasındaki şehir için hava durumu (Open-Meteo, anahtarsız). Şehir yazılmadıysa istek yapılmaz, satır görünmez.
+// Weather for the city in the settings file (Open-Meteo, no key required). If no city is set, no request is made and the row is hidden.
 @MainActor
 final class HavaDurumu: ObservableObject {
     static let shared = HavaDurumu()
@@ -25,7 +25,7 @@ final class HavaDurumu: ObservableObject {
     @Published var sonCekim: Date?
 
     private let adres: URL? = {
-        guard let e = Ayar.simdi.enlem, let b = Ayar.simdi.boylam else { return nil }
+        guard let e = Ayar.simdi.latitude, let b = Ayar.simdi.longitude else { return nil }
         return URL(string: "https://api.open-meteo.com/v1/forecast?latitude=\(e)&longitude=\(b)&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability,weather_code&timezone=auto&forecast_days=2")
     }()
     private var zamanlayici: Timer?
@@ -63,7 +63,7 @@ final class HavaDurumu: ObservableObject {
         sonCekim = Date()
     }
 
-    // Yarın sabah 07:00–09:00 arası (evden çıkış saatleri).
+    // Tomorrow morning between 07:00 and 09:00 (commute hours).
     var yarinSabah: (sicaklik: Double, yagis: Int, kod: Int)? {
         let cal = Calendar.current
         guard let yarin = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: Date())) else { return nil }
@@ -77,18 +77,18 @@ final class HavaDurumu: ObservableObject {
 
     static func ad(_ kod: Int) -> String {
         switch kod {
-        case 0: return "Açık"
-        case 1: return "Az bulutlu"
-        case 2: return "Parçalı bulutlu"
-        case 3: return "Kapalı"
-        case 45, 48: return "Sisli"
-        case 51, 53, 55, 56, 57: return "Çiseleme"
-        case 61, 63, 80, 81: return "Yağmurlu"
-        case 65, 82: return "Sağanak"
-        case 66, 67: return "Dondurucu yağmur"
-        case 71, 73, 75, 77, 85, 86: return "Karlı"
-        case 95, 96, 99: return "Gök gürültülü"
-        default: return "Değişken"
+        case 0: return L("Açık", "Clear")
+        case 1: return L("Az bulutlu", "Mostly clear")
+        case 2: return L("Parçalı bulutlu", "Partly cloudy")
+        case 3: return L("Kapalı", "Overcast")
+        case 45, 48: return L("Sisli", "Foggy")
+        case 51, 53, 55, 56, 57: return L("Çiseleme", "Drizzle")
+        case 61, 63, 80, 81: return L("Yağmurlu", "Rainy")
+        case 65, 82: return L("Sağanak", "Heavy rain")
+        case 66, 67: return L("Dondurucu yağmur", "Freezing rain")
+        case 71, 73, 75, 77, 85, 86: return L("Karlı", "Snowy")
+        case 95, 96, 99: return L("Gök gürültülü", "Thunderstorm")
+        default: return L("Değişken", "Variable")
         }
     }
 
@@ -121,17 +121,17 @@ struct HavaSatiri: View {
                         .font(.system(size: 15))
                     Text("\(Int(a.sicaklik.rounded()))°")
                         .font(.system(size: 15, weight: .bold, design: .rounded))
-                    Text([Ayar.simdi.sehir, HavaDurumu.ad(a.kod)].compactMap { $0 }.joined(separator: " · "))
+                    Text([Ayar.simdi.city, HavaDurumu.ad(a.kod)].compactMap { $0 }.joined(separator: " · "))
                         .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 if let y = hava.yarinSabah {
                     HStack(spacing: 4) {
-                        Text("Yarın sabah").font(.system(size: 10)).foregroundStyle(.tertiary)
+                        Text(L("Yarın sabah", "Tomorrow morning")).font(.system(size: 10)).foregroundStyle(.tertiary)
                         Image(systemName: HavaDurumu.simge(y.kod)).symbolRenderingMode(.multicolor).font(.system(size: 11))
                         Text("\(Int(y.sicaklik.rounded()))°").font(.system(size: 11, weight: .semibold))
                         if y.yagis >= 30 {
-                            Text("%\(y.yagis)").font(.system(size: 10, weight: .semibold)).foregroundStyle(Renk.oksijen)
+                            Text(L("%\(y.yagis)", "\(y.yagis)%")).font(.system(size: 10, weight: .semibold)).foregroundStyle(Renk.oksijen)
                         }
                     }
                 }

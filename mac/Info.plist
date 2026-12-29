@@ -2,10 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleName</key><string>Sağlık</string>
-	<key>CFBundleDisplayName</key><string>Sağlık</string>
+	<key>CFBundleName</key><string>Health Panel</string>
+	<key>CFBundleDisplayName</key><string>Health Panel</string>
 	<key>CFBundleIdentifier</key><string>local.mcskny.saglikmenu</string>
-	<key>CFBundleExecutable</key><string>SaglikMenu</string>
+	<key>CFBundleExecutable</key><string>HealthPanel</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>1.0</string>
@@ -13,6 +13,6 @@
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSHighResolutionCapable</key><true/>
-	<key>NSBluetoothAlwaysUsageDescription</key><string>Saatin yayınladığı canlı nabzı okumak için.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key><string>To read the live heart rate your watch broadcasts.</string>
 </dict>
 </plist>

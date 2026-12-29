@@ -2,14 +2,14 @@ import CoreBluetooth
 import Foundation
 import SwiftUI
 
-// Saatin "Nabız verisi yayını" (HR Data Broadcasts) açıkken standart Bluetooth
-// nabız servisine (0x180D) bağlanır ve nabzı saniyesi saniyesine okur.
+// Connects to the standard Bluetooth heart rate service (0x180D) when the watch's
+// "HR Data Broadcasts" is enabled and reads heart rate every second.
 @MainActor
 final class CanliNabiz: NSObject, ObservableObject {
     static let shared = CanliNabiz()
     @Published var bpm: Int?
-    @Published var durum = "Kapalı" {
-        didSet { if durum != oldValue { kaydet("durum: \(durum)") } }
+    @Published var durum = L("Kapalı", "Off") {
+        didSet { if durum != oldValue { kaydet("status: \(durum)") } }
     }
 
     private let kayitYolu: URL = {
@@ -48,7 +48,7 @@ final class CanliNabiz: NSObject, ObservableObject {
         let bpm: Int
     }
 
-    // Son 15 dakikanın okumaları: toparlanma ve ani yükselme hesapları buna dayanır.
+    // Readings from the last 15 minutes: recovery and sudden spike calculations are based on these.
     private(set) var gecmisOkuma: [Okuma] = []
 
     private func esikTakip() {
@@ -64,7 +64,7 @@ final class CanliNabiz: NSObject, ObservableObject {
         }
     }
 
-    // Son 3 dakikanın en yüksek okuması (eşitlikte en yenisi): egzersizin bittiği an.
+    // Highest reading from the last 3 minutes (most recent on tie): when the workout ended.
     var tepe: Okuma? {
         let simdi = Date()
         return gecmisOkuma
@@ -75,14 +75,14 @@ final class CanliNabiz: NSObject, ObservableObject {
             }
     }
 
-    // Verilen ana en yakın okuma (10 saniye içinde).
+    // Closest reading to the given time (within 10 seconds).
     func deger(at hedef: Date) -> Int? {
         guard let o = gecmisOkuma.min(by: { abs($0.tarih.timeIntervalSince(hedef)) < abs($1.tarih.timeIntervalSince(hedef)) }),
               abs(o.tarih.timeIntervalSince(hedef)) <= 10 else { return nil }
         return o.bpm
     }
 
-    // Son 2 dakikadaki en düşük değere göre şu anki artış.
+    // Current increase relative to the lowest value in the last 2 minutes.
     var son2DakikaArtis: Int? {
         let simdi = Date()
         let pencere = gecmisOkuma.filter { simdi.timeIntervalSince($0.tarih) <= 120 }
@@ -135,7 +135,7 @@ final class CanliNabiz: NSObject, ObservableObject {
         cevre = nil
         bpm = nil
         bagli = false
-        durum = "Kapalı"
+        durum = L("Kapalı", "Off")
     }
 
     private func tara() {
@@ -144,7 +144,7 @@ final class CanliNabiz: NSObject, ObservableObject {
             baglan(bagliOlan)
             return
         }
-        durum = "Saat aranıyor…"
+        durum = L("Saat aranıyor…", "Searching for watch…")
         merkez.scanForPeripherals(withServices: [nabizServisi], options: nil)
     }
 
@@ -153,11 +153,11 @@ final class CanliNabiz: NSObject, ObservableObject {
         cevre = p
         p.delegate = self
         cihazAdi = p.name
-        durum = "Bağlanıyor…"
+        durum = L("Bağlanıyor…", "Connecting…")
         merkez?.connect(p, options: nil)
     }
 
-    // Kalp atışı: her vuruşta hızla kırmızıya çıkar, yavaşça beyaza söner (30 kare/sn).
+    // Heartbeat: flashes red quickly on each beat and fades slowly back to white (30 fps).
     private func atisKur() {
         atisZamanlayici?.invalidate()
         atisZamanlayici = Timer.scheduledTimer(withTimeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
@@ -195,7 +195,7 @@ final class CanliNabiz: NSObject, ObservableObject {
         demoZamanlayici?.invalidate()
         demoZamanlayici = nil
         bpm = nil
-        durum = bagli ? "Bağlandı" : "Kapalı"
+        durum = bagli ? L("Bağlandı", "Connected") : L("Kapalı", "Off")
     }
 
     fileprivate func olcumuCoz(_ veri: Data) {
@@ -203,7 +203,7 @@ final class CanliNabiz: NSObject, ObservableObject {
         let bayrak = veri[0]
         let deger = (bayrak & 0x01) == 0 ? Int(veri[1]) : (veri.count >= 3 ? Int(veri[1]) | (Int(veri[2]) << 8) : 0)
         guard deger > 20, deger < 250 else { return }
-        if bpm == nil { kaydet("ilk nabız: \(deger) bpm") }
+        if bpm == nil { kaydet("first heart rate: \(deger) bpm") }
         if bpm != deger { bpm = deger }
         sonOkuma = Date()
         esikTakip()
@@ -216,9 +216,9 @@ extension CanliNabiz: CBCentralManagerDelegate, CBPeripheralDelegate {
         Task { @MainActor in
             switch s {
             case .poweredOn: self.tara()
-            case .unauthorized: self.durum = "Bluetooth izni yok"
-            case .poweredOff: self.durum = "Bluetooth kapalı"
-            default: self.durum = "Bluetooth hazır değil"
+            case .unauthorized: self.durum = L("Bluetooth izni yok", "Bluetooth permission denied")
+            case .poweredOff: self.durum = L("Bluetooth kapalı", "Bluetooth is off")
+            default: self.durum = L("Bluetooth hazır değil", "Bluetooth not ready")
             }
         }
     }
@@ -226,7 +226,7 @@ extension CanliNabiz: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                                     advertisementData: [String: Any], rssi RSSI: NSNumber) {
         Task { @MainActor in
-            self.kaydet("bulundu: \(peripheral.name ?? "adsız") \(peripheral.identifier.uuidString.prefix(8)) rssi \(RSSI)")
+            self.kaydet("found: \(peripheral.name ?? "unnamed") \(peripheral.identifier.uuidString.prefix(8)) rssi \(RSSI)")
             let id = peripheral.identifier.uuidString
             if self.hatirlananCihaz.isEmpty || self.hatirlananCihaz == id || (peripheral.name ?? "").localizedCaseInsensitiveContains("HUAWEI") {
                 self.baglan(peripheral)
@@ -237,7 +237,7 @@ extension CanliNabiz: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         Task { @MainActor in
             self.hatirlananCihaz = peripheral.identifier.uuidString
-            self.durum = "Bağlandı"
+            self.durum = L("Bağlandı", "Connected")
             self.bagli = true
             peripheral.discoverServices([self.nabizServisi])
         }
@@ -247,14 +247,14 @@ extension CanliNabiz: CBCentralManagerDelegate, CBPeripheralDelegate {
         Task { @MainActor in
             self.bagli = false
             self.bpm = nil
-            self.durum = "Bağlantı koptu, yeniden aranıyor…"
+            self.durum = L("Bağlantı koptu, yeniden aranıyor…", "Disconnected, searching again…")
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.tara() }
         }
     }
 
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         Task { @MainActor in
-            self.durum = "Bağlanamadı, yeniden aranıyor…"
+            self.durum = L("Bağlanamadı, yeniden aranıyor…", "Connection failed, searching again…")
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.tara() }
         }
     }
