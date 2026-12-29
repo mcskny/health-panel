@@ -1,6 +1,6 @@
 # Health Panel (Sağlık Paneli)
 
-Huawei saatinin verisini kendi sunucuna toplayan, ondan günlük **toparlanma, uyku ve yük** puanı çıkaran ve Mac menü çubuğunda gösteren küçük bir sistem. Puanlar kendi ortalamana göre hesaplanır; "Bugün nasılsın?" cevapların geldikçe ağırlıklar sana göre ayarlanır.
+Akıllı saatinin verisini kendi sunucuna toplayan, ondan günlük **toparlanma, uyku ve yük** puanı çıkaran ve Mac menü çubuğunda gösteren küçük bir sistem. Puanlar kendi ortalamana göre hesaplanır; "Bugün nasılsın?" cevapların geldikçe ağırlıklar sana göre ayarlanır.
 
 [English](README.md) · **Türkçe**
 
@@ -8,13 +8,13 @@ Huawei saatinin verisini kendi sunucuna toplayan, ondan günlük **toparlanma, u
 
 *Görüntüdeki veriler uydurmadır (uygulamanın demo modu).*
 
-> Tıbbi ölçüm ya da tavsiye değildir. Huawei veya WHOOP ile bir bağı yoktur; formüller ve ağırlıklar bu projeye aittir.
+> Tıbbi ölçüm ya da tavsiye değildir. WHOOP ya da herhangi bir saat üreticisiyle bağı yoktur; formüller ve ağırlıklar bu projeye aittir.
 
 ## Nasıl çalışır
 
 ```
-Huawei saat → Huawei Health → Health Sync → Health Connect → HC Webhook → senin sunucun → Mac paneli
-                        (Android telefon)                                  score.py      + Markdown notlar
+Saatin → telefondaki uygulaması → Health Connect → HC Webhook → senin sunucun → Mac paneli
+              (Android telefon)                                score.py        + Markdown notlar
 ```
 
 | Parça | Ne yapar |
@@ -27,8 +27,8 @@ Sunucuda yalnız Python standart kütüphanesi kullanılır. Veri senin sunucund
 
 ## Gerekenler
 
-- Android 12+ telefon ve Huawei saat (Huawei Watch Fit 4 Pro ile denendi). Başka marka mı? → [Diğer saatleri bağlama](docs/watches.tr.md)
-- [Health Sync](https://healthsync.app) (ücretli, deneme süresi var) ve [HC Webhook](https://github.com/mcnaveen/health-connect-webhook) (açık kaynak)
+- Android 12+ telefon ve uygulaması Health Connect'e yazabilen bir saat ya da bileklik: Huawei, Honor, Xiaomi, Amazfit, Samsung, Pixel/Fitbit, Garmin, OnePlus ve diğerleri. **[Markan ne gönderiyor, nasıl bağlanır](docs/watches.tr.md)**
+- [HC Webhook](https://github.com/mcnaveen/health-connect-webhook) (açık kaynak); Huawei saatte ayrıca [Health Sync](https://healthsync.app) (ücretli, deneme süresi var)
 - İnternetten erişilebilen, systemd kullanan bir Linux sunucu; Python 3.10+
 - macOS 14+ ve Xcode ya da Command Line Tools (Swift 6)
 
@@ -85,16 +85,22 @@ Güvenlik duvarında 80 ve 443 portları açık olmalı. Alan adın yoksa [sslip
 
 ### 3. Telefonu bağla
 
-1. **Huawei Health:** saati eşle, uyku ve nabız takibini aç.
-2. **Health Sync:** kaynak olarak Huawei Health'i, hedef olarak Health Connect'i seç; uyku, nabız, HRV, oksijen, sıcaklık, adım, kalori ve antrenmanı aç.
+1. **Saatinin uygulaması → Health Connect:** [Saat markasına göre kurulum](docs/watches.tr.md) sayfasında markanın bölümünü izle. Kısaca:
+
+   | Saat | Yapılacak |
+   |---|---|
+   | Huawei | Health Sync'i kur; kaynak Huawei Health, hedef Health Connect |
+   | Honor, Xiaomi, Amazfit, Samsung, Pixel/Fitbit, Garmin, OnePlus... | Saatin kendi uygulamasında Health Connect'i aç |
+
+2. **`sources`:** Huawei dışındaki markalarda uygulamanın paket adını sunucudaki `~/health-panel-data/config.json` dosyasına yaz ve servisi yeniden başlat. Adlar marka sayfasında.
 3. **HC Webhook:**
    - Adres: `https://ALAN-ADIN/health`
    - Başlık (header): `x-api-key`, değeri 1. adımdaki anahtar
    - Bütün veri türlerini seç, Health Connect izinlerini (arka plan izni dahil) ver
    - Adım, mesafe ve kaloride çözünürlüğü **Full** yap; yoksa saatlik adım grafiği boş kalır
    - Eşitleme aralığını 30 dakika yap
-4. Health Sync ve HC Webhook için pil kısıtlamasını kapat.
-5. Telefonun kendi sağlık uygulaması Health Connect'e yazıyorsa o izni kapat; adımlar iki kez sayılabilir.
+4. HC Webhook, saatinin uygulaması ve kullanıyorsan Health Sync için pil kısıtlamasını kapat.
+5. Telefonun kendi sağlık uygulaması gibi ikinci bir uygulama da Health Connect'e yazıyorsa onun iznini kapat; adımlar iki kez sayılabilir.
 
 HC Webhook'ta elle eşitle. Sunucuda `~/health-panel-data/vault/notes/health/` altında günün notu oluşmalı.
 
@@ -158,7 +164,7 @@ Eğilim grafiğinin Uyku sekmesinde fareyi bir evrenin üstüne getirince o evre
 
 ### Zamanla nasıl iyileşir
 
-Paneldeki **"Bugün nasılsın?"** satırını işaretle. İstersen Huawei Health'in hazırlık puanını da sunucuda girebilirsin:
+Paneldeki **"Bugün nasılsın?"** satırını işaretle. Huawei saatin varsa Huawei Health'in hazırlık puanını da sunucuda girebilirsin:
 
 ```bash
 python3 -I ~/health-panel-data/receiver.py feedback 2026-01-15 huawei 62
@@ -172,7 +178,7 @@ python3 -I ~/health-panel-data/receiver.py feedback 2026-01-15 huawei 62
 |---|---|
 | Sunucu 401 dönüyor | `x-api-key` değeri `~/health-panel-data/key` ile aynı mı? |
 | Hiç veri görünmüyor ama sunucu 200 dönüyor | `python3 -I ~/health-panel-data/receiver.py sources`: uygulaman "Rejected" altında mı? |
-| Yalnız adım geliyor | Health Sync'in Huawei Health bağlantısı; ilk eşitleme saatler sürebilir |
+| Yalnız adım geliyor | Uygulamanın Health Connect'teki uyku ve nabız izinleri. Huawei'de Health Sync'in Huawei Health bağlantısı; ilk eşitleme saatler sürebilir |
 | Veri kendiliğinden gelmiyor | HC Webhook'un arka plan izni ve pil kısıtlaması |
 | Panel "Settings file missing" diyor | `~/.config/health-panel/config.json` geçerli JSON mu? Düzeltince uygulamayı yeniden aç |
 | Puan yok | O günün uyku verisi henüz gelmemiştir |

@@ -668,8 +668,8 @@ def not_yaz(gun):
         return
 
     s = [T(f'# Sağlık · {gun}', f'# Health · {gun}'), '',
-         T('> Saatten otomatik gelir (Huawei Health → Health Connect → HC Webhook → sunucu). Elle düzenleme; her eşitlemede yeniden yazılır.',
-           '> Synced automatically from the watch (Huawei Health → Health Connect → HC Webhook → server). Do not edit manually; rewritten on every sync.'), '']
+         T('> Saatten otomatik gelir (saatin uygulaması → Health Connect → HC Webhook → sunucu). Elle düzenleme; her eşitlemede yeniden yazılır.',
+           '> Synced automatically from the watch (watch app → Health Connect → HC Webhook → server). Do not edit manually; rewritten on every sync.'), '']
 
     c2 = db()
     tum = ozetler(c2, datetime.fromisoformat(gun).date(), 31)

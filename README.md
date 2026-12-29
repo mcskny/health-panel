@@ -2,19 +2,19 @@
 
 **English** · [Türkçe](README.tr.md)
 
-A small self-hosted system that collects your Huawei watch data on your own server, turns it into daily **recovery, sleep and strain** scores, and shows them in the macOS menu bar. Scores are relative to your own baseline, and the weights adapt to you as you answer "How are you feeling today?".
+A small self-hosted system that collects your smartwatch data on your own server, turns it into daily **recovery, sleep and strain** scores, and shows them in the macOS menu bar. Scores are relative to your own baseline, and the weights adapt to you as you answer "How are you feeling today?".
 
 <img src="docs/panel.png" width="392" alt="Menu bar panel with demo data">
 
 *The data in the screenshot is made up (the app's demo mode).*
 
-> Not a medical device and not medical advice. Not affiliated with Huawei or WHOOP; the formulas and weights belong to this project.
+> Not a medical device and not medical advice. Not affiliated with WHOOP or any watch maker; the formulas and weights belong to this project.
 
 ## How it works
 
 ```
-Huawei watch → Huawei Health → Health Sync → Health Connect → HC Webhook → your server → Mac panel
-                          (Android phone)                                  score.py      + Markdown notes
+Your watch → its phone app → Health Connect → HC Webhook → your server → Mac panel
+             (Android phone)                               score.py      + Markdown notes
 ```
 
 | Part | What it does |
@@ -27,8 +27,8 @@ The server uses only the Python standard library. Your data stays on your server
 
 ## Requirements
 
-- An Android 12+ phone and a Huawei watch (tested with the Huawei Watch Fit 4 Pro). Another brand? → [Connecting other watches](docs/watches.md)
-- [Health Sync](https://healthsync.app) (paid, with a trial) and [HC Webhook](https://github.com/mcnaveen/health-connect-webhook) (open source)
+- An Android 12+ phone and a watch or band whose app can write to Health Connect: Huawei, Honor, Xiaomi, Amazfit, Samsung, Pixel/Fitbit, Garmin, OnePlus and others. **[See what your brand sends and how to connect it](docs/watches.md)**
+- [HC Webhook](https://github.com/mcnaveen/health-connect-webhook) (open source); Huawei watches also need [Health Sync](https://healthsync.app) (paid, with a trial)
 - A Linux server with systemd and Python 3.10+, reachable from the internet
 - macOS 14+ with Xcode or the Command Line Tools (Swift 6)
 
@@ -85,16 +85,22 @@ Ports 80 and 443 must be open. No domain? Use [sslip.io](https://sslip.io): for 
 
 ### 3. Connect the phone
 
-1. **Huawei Health:** pair the watch; turn on sleep and heart rate tracking.
-2. **Health Sync:** choose Huawei Health as the source and Health Connect as the destination; enable sleep, heart rate, HRV, oxygen, temperature, steps, calories and workouts.
+1. **Your watch's app → Health Connect:** follow your brand's section in [Setup by watch brand](docs/watches.md). In short:
+
+   | Watch | Do this |
+   |---|---|
+   | Huawei | Install Health Sync; source Huawei Health, destination Health Connect |
+   | Honor, Xiaomi, Amazfit, Samsung, Pixel/Fitbit, Garmin, OnePlus... | Turn on Health Connect in the watch's own app |
+
+2. **`sources`:** for any brand other than Huawei, put your app's package name in `~/health-panel-data/config.json` on the server and restart the service. The brand page lists the names.
 3. **HC Webhook:**
    - URL: `https://YOUR-DOMAIN/health`
    - Header: `x-api-key`, with the key from step 1
    - Select all data types and grant the Health Connect permissions, including background access
    - Set the resolution of steps, distance and calories to **Full**, otherwise the hourly step chart stays empty
    - Set the interval to 30 minutes
-4. Turn off battery restrictions for Health Sync and HC Webhook.
-5. If the phone's own health app writes to Health Connect, revoke that permission; steps could be counted twice.
+4. Turn off battery restrictions for HC Webhook, your watch's app and Health Sync if you use it.
+5. If a second app, such as the phone's own health app, also writes to Health Connect, revoke its permission; steps could be counted twice.
 
 Run a manual sync in HC Webhook. A note for today should appear under `~/health-panel-data/vault/notes/health/` on the server.
 
@@ -158,7 +164,7 @@ In the Sleep tab of the trend chart, hover over a sleep stage to highlight it an
 
 ### How it improves over time
 
-Answer **"How are you feeling today?"** in the panel. You can also enter Huawei Health's readiness score on the server:
+Answer **"How are you feeling today?"** in the panel. If you have a Huawei watch, you can also enter Huawei Health's readiness score on the server:
 
 ```bash
 python3 -I ~/health-panel-data/receiver.py feedback 2026-01-15 huawei 62
@@ -172,7 +178,7 @@ After 8 days of feedback the system fits the weights to your answers. The model 
 |---|---|
 | The server returns 401 | Does `x-api-key` match `~/health-panel-data/key`? |
 | The server returns 200 but nothing shows up | `python3 -I ~/health-panel-data/receiver.py sources`: is your app listed under "Rejected"? |
-| Only steps arrive | Health Sync's connection to Huawei Health; the first sync can take hours |
+| Only steps arrive | Your app's sleep and heart rate permissions in Health Connect. Huawei: Health Sync's connection to Huawei Health; the first sync can take hours |
 | Data does not arrive on its own | HC Webhook's background permission and battery restrictions |
 | The panel says "Settings file missing" | Is `~/.config/health-panel/config.json` valid JSON? Fix it and reopen the app |
 | No score | That day's sleep data has not arrived yet |

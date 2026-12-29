@@ -49,6 +49,16 @@ class Puanlar(unittest.TestCase):
         kotu = score.hazirlik(gece(20, hrv_gece=34, nabiz_gece=70, sicaklik_gece=35.9), self.onceki)['puan']
         self.assertLess(kotu, iyi - 15)
 
+    def test_watch_without_hrv_still_gets_a_score(self):
+        # Xiaomi, Amazfit, Samsung, Garmin: sleep arrives, HRV does not.
+        yok = {'hrv_gece': None, 'nabiz_gece': None, 'nabiz_gece_n': 0, 'sicaklik_gece': None}
+        onceki = [gece(i, **yok) for i in range(20)]
+        iyi = score.hazirlik(gece(20, **yok), onceki)
+        kisa = score.hazirlik(gece(20, uyku_dk=260, uyku_evre=None, **yok), onceki)
+        self.assertEqual(set(iyi['bilesen']), {'uyku', 'kalite', 'yuk'})
+        self.assertEqual(set(kisa['bilesen']), {'uyku', 'yuk'})
+        self.assertLess(kisa['puan'], iyi['puan'] - 20)
+
     def test_veri_yoksa_puan_yok(self):
         o = score.puanla({'gun': gun(20)}, [])
         self.assertNotIn('hazirlik', o)
