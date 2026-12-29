@@ -72,7 +72,7 @@ enum Onizleme {
             let son = Date().addingTimeInterval(8)
             while HavaDurumu.shared.anlik == nil && Date() < son { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
         }
-        let gorunum = Panel(depo: depo, onizleme: true)
+        let gorunum = Panel(depo: depo, onizleme: true, duzenleniyor: CommandLine.arguments.contains("--duzenle"))
             .background(Color(red: 0.11, green: 0.11, blue: 0.13))
             .environment(\.colorScheme, .dark)
         let r = ImageRenderer(content: gorunum)

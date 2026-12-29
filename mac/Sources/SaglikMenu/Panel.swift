@@ -169,6 +169,9 @@ struct Panel: View {
     var canli: CanliNabiz? = nil
     var masa: MasaBasi? = nil
     var onizleme = false
+    @State var duzenleniyor = false
+    @AppStorage("kapsulDuzeni") private var kapsulDuzeni = ""
+    @AppStorage("karoDuzeni") private var karoDuzeni = ""
     @State private var icerikYuksekligi: CGFloat = 640
     @State private var seciliZaman: Date?
     @AppStorage("camSeffaf") private var camSeffaf = true
@@ -195,21 +198,33 @@ struct Panel: View {
 
     var icerik: some View {
         VStack(spacing: 12) {
-            HavaSatiri()
-            ust
-            HazirlikKarti(depo: depo)
-            halkaKarti
-            karolar
-            TrendKarti(depo: depo)
-            if let a = depo.bugun?.antrenman, !a.isEmpty { antrenmanKarti(a) }
-            if let canli { CanliUyariKarti(canli: canli, depo: depo) }
-            if let masa { MasaliDurumKarti(depo: depo, masa: masa) } else { DurumKarti(depo: depo) }
+            if duzenleniyor {
+                DuzenleKarti(kapsulMetni: $kapsulDuzeni, karoMetni: $karoDuzeni) { withAnimation(.smooth) { duzenleniyor = false } }
+            } else {
+                ForEach(Duzen(kapsulDuzeni, tumu: Duzen.kapsuller).gorunen) { kapsul($0.id) }
+            }
             alt
         }
         .padding(14)
         .frame(width: 392)
         .camKap(aralik: 12)
         .animation(.smooth(duration: 0.35), value: depo.ozet?.olusturma)
+    }
+
+    @ViewBuilder
+    func kapsul(_ id: String) -> some View {
+        switch id {
+        case "hava": HavaSatiri()
+        case "baslik": ust
+        case "hazirlik": HazirlikKarti(depo: depo)
+        case "halka": halkaKarti
+        case "karolar": karolar
+        case "trend": TrendKarti(depo: depo)
+        case "antrenman": if let a = depo.bugun?.antrenman, !a.isEmpty { antrenmanKarti(a) }
+        case "canli": if let canli { CanliUyariKarti(canli: canli, depo: depo) }
+        case "durum": if let masa { MasaliDurumKarti(depo: depo, masa: masa) } else { DurumKarti(depo: depo) }
+        default: EmptyView()
+        }
     }
 
     var ust: some View {
@@ -285,10 +300,22 @@ struct Panel: View {
         .camKart(vurgulu: false)
     }
 
+    @ViewBuilder
     var karolar: some View {
+        let liste = Duzen(karoDuzeni, tumu: Duzen.karolar).gorunen
+        if !liste.isEmpty {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                ForEach(liste) { karo($0.id) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    func karo(_ id: String) -> some View {
         let g = depo.bugun
         let u = depo.sonUyku
-        return LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+        switch id {
+        case "adim":
             Karo(baslik: "Adım", simge: "figure.walk", renk: SaatRenk.aktifSaat) {
                 BuyukDeger(deger: Bicim.sayi(g?.adim ?? 0))
                 GeometryReader { geo in
@@ -301,6 +328,7 @@ struct Panel: View {
                 .frame(height: 5)
                 Text("hedef \(Bicim.sayi(depo.adimHedefi))").font(.system(size: 9)).foregroundStyle(.tertiary)
             }
+        case "uyku":
             Karo(baslik: "Uyku", simge: "moon.fill", renk: Renk.uyku) {
                 if let dk = u?.uykuDk {
                     BuyukDeger(deger: "\(dk / 60)", birim: "sa \(dk % 60) dk")
@@ -321,6 +349,7 @@ struct Panel: View {
                     Text("saat bağlanınca").font(.system(size: 9)).foregroundStyle(.tertiary)
                 }
             }
+        case "nabiz":
             Karo(baslik: "Nabız", simge: "heart.fill", renk: Renk.kalp) {
                 if let canli {
                     NabizKaroIcerigi(canli: canli, gun: g)
@@ -328,16 +357,19 @@ struct Panel: View {
                     GunlukNabiz(gun: g)
                 }
             }
+        case "oksijen":
             Karo(baslik: "Kan oksijeni", simge: "drop.fill", renk: Renk.oksijen) {
                 BuyukDeger(deger: g?.spo2.map { "\($0)" } ?? "--", birim: g?.spo2 == nil ? nil : "%", renk: g?.spo2 == nil ? .secondary : .primary)
                 Text(g?.hrv.map { "HRV \($0) ms" } ?? "saat bağlanınca").font(.system(size: 9)).foregroundStyle(.tertiary)
             }
+        case "mesafe":
             Karo(baslik: "Mesafe", simge: "location.fill", renk: Renk.adim) {
                 BuyukDeger(deger: g?.mesafeKm.map { String(format: "%.2f", $0).replacingOccurrences(of: ".", with: ",") } ?? "--", birim: "km")
                 if let k = g?.kat {
                     Label("\(k) kat çıkıldı", systemImage: "stairs").font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             }
+        case "sicaklik":
             Karo(baslik: "Bilek sıcaklığı", simge: "thermometer.medium", renk: Renk.kalori) {
                 if let seri = g?.sicaklikSeri, !seri.isEmpty {
                     BuyukDeger(deger: String(format: "%.1f", seri.last?.v ?? 0).replacingOccurrences(of: ".", with: ","), birim: "°C")
@@ -359,6 +391,7 @@ struct Panel: View {
                     Text("saat bağlanınca").font(.system(size: 9)).foregroundStyle(.tertiary)
                 }
             }
+        default: EmptyView()
         }
     }
 
@@ -536,6 +569,7 @@ struct Panel: View {
                 Text("Güncellendi \(Tarih.saat.string(from: s))").foregroundStyle(.tertiary)
             }
             Spacer()
+            if !duzenleniyor { Button("Düzenle") { withAnimation(.smooth) { duzenleniyor = true } }.buttonStyle(.plain).foregroundStyle(.secondary) }
             if Ayar.simdi.notKlasoru != nil { Button("Notu aç") { depo.notuAc() }.buttonStyle(.plain).foregroundStyle(.secondary) }
             Menu {
                 Stepper("Adım hedefi: \(Bicim.sayi(depo.adimHedefi))", value: $depo.adimHedefi, in: 2000...30000, step: 1000)
@@ -565,13 +599,55 @@ struct Panel: View {
 struct TrendKarti: View {
     @ObservedObject var depo: SaglikDeposu
     @State private var sekme = 0
-    @State private var seciliGun: String?
+    @State var seciliGun: String?
+    @State var seciliEvre: String?
+
+    static func evreAdi(_ k: String) -> String {
+        switch k {
+        case "derin": return "Derin uyku"
+        case "hafif": return "Hafif uyku"
+        case "REM": return "REM uykusu"
+        case "uyku": return "Uyku"
+        default: return k.prefix(1).uppercased(with: Locale(identifier: "tr_TR")) + k.dropFirst()
+        }
+    }
+
+    /// Çubuğun tabanından 'saat' yükseklikteki evre; çubuğun üstündeyse nil.
+    static func evreBul(_ evre: [String: Int], saat: Double) -> String? {
+        var ust = 0.0
+        guard saat >= 0 else { return nil }
+        for k in Renk.evreSirasi {
+            guard let dk = evre[k] else { continue }
+            ust += Double(dk) / 60
+            if saat <= ust { return k }
+        }
+        return nil
+    }
+
+    /// Farenin altındaki geceyi ve evreyi seçer; çubuk alanının dışında seçimi kaldırır.
+    func isaretle(_ p: CGPoint, _ grafik: ChartProxy, _ geo: GeometryProxy) {
+        guard let cerceve = grafik.plotFrame.map({ geo[$0] }), cerceve.contains(p),
+              let gun = grafik.value(atX: p.x - cerceve.minX, as: String.self) else {
+            seciliGun = nil
+            seciliEvre = nil
+            return
+        }
+        let saat = grafik.value(atY: p.y - cerceve.minY, as: Double.self) ?? -1
+        seciliGun = gun
+        seciliEvre = depo.son7.first { $0.gun == gun }?.uykuEvre.flatMap { Self.evreBul($0, saat: saat) }
+    }
+
+    func evreParlakligi(_ gun: String, _ evre: String) -> Double {
+        guard let s = seciliGun else { return 1 }
+        guard s == gun else { return seciliEvre == nil ? 0.3 : 0.18 }
+        return seciliEvre == nil || seciliEvre == evre ? 1 : 0.3
+    }
 
     var body: some View {
-        let renk = sekme == 0 ? Renk.adim : sekme == 1 ? Renk.uyku : Renk.kalp
+        let renk = sekme == 0 ? Renk.uyku : sekme == 1 ? Renk.adim : Renk.kalp
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 4) {
-                ForEach(Array(["Adım", "Uyku", "Nabız"].enumerated()), id: \.offset) { i, ad in
+                ForEach(Array(["Uyku", "Adım", "Nabız"].enumerated()), id: \.offset) { i, ad in
                     let secili = sekme == i
                     Text(ad)
                         .font(.system(size: 12, weight: secili ? .semibold : .medium))
@@ -583,7 +659,7 @@ struct TrendKarti: View {
                             }
                         }
                         .contentShape(Capsule(style: .continuous))
-                        .onTapGesture { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { sekme = i; seciliGun = nil } }
+                        .onTapGesture { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { sekme = i; seciliGun = nil; seciliEvre = nil } }
                 }
                 Spacer()
                 Text(sekme == 2 ? "30 gün" : "7 gün").font(.system(size: 11)).foregroundStyle(.tertiary)
@@ -591,8 +667,8 @@ struct TrendKarti: View {
             trendBasligi(renk: renk)
             Group {
                 switch sekme {
-                case 0: adimTrend
-                case 1: uykuTrend
+                case 0: uykuTrend
+                case 1: adimTrend
                 default: nabizTrend
                 }
             }
@@ -612,13 +688,17 @@ struct TrendKarti: View {
         let (deger, alt): (String, String) = {
             switch sekme {
             case 0:
-                if let g = secili { return (Bicim.sayi(g.adim ?? 0), Tarih.uzunGun.string(from: g.tarih)) }
-                let a = depo.son7.compactMap(\.adim)
-                return (a.isEmpty ? "–" : Bicim.sayi(a.reduce(0, +) / a.count), "günlük ortalama adım")
-            case 1:
+                if let g = secili, let k = seciliEvre, let dk = g.uykuEvre?[k] {
+                    let toplam = max(g.uykuEvre?.values.reduce(0, +) ?? 0, 1)
+                    return ("\(Self.evreAdi(k)) \(Bicim.sure(dk))", "\(Tarih.uzunGun.string(from: g.tarih)) · %\(dk * 100 / toplam)")
+                }
                 if let g = secili { return (g.uykuDk.map(Bicim.sure) ?? "veri yok", Tarih.uzunGun.string(from: g.tarih)) }
                 let u = depo.son7.compactMap(\.uykuDk)
                 return (u.isEmpty ? "–" : Bicim.sure(u.reduce(0, +) / u.count), "gecelik ortalama uyku")
+            case 1:
+                if let g = secili { return (Bicim.sayi(g.adim ?? 0), Tarih.uzunGun.string(from: g.tarih)) }
+                let a = depo.son7.compactMap(\.adim)
+                return (a.isEmpty ? "–" : Bicim.sayi(a.reduce(0, +) / a.count), "günlük ortalama adım")
             default:
                 if let g = secili { return (g.dinlenme.map { "\($0) bpm" } ?? "veri yok", Tarih.uzunGun.string(from: g.tarih)) }
                 let d = depo.son30.compactMap(\.dinlenme)
@@ -628,7 +708,7 @@ struct TrendKarti: View {
         VStack(alignment: .leading, spacing: 1) {
             Text(deger)
                 .font(.system(size: 22, weight: .bold, design: .rounded)).monospacedDigit()
-                .foregroundStyle(secili == nil ? Color.primary : renk)
+                .foregroundStyle(secili == nil ? Color.primary : seciliEvre.map { $0 == "derin" ? Renk.uyku : Renk.evre($0) } ?? renk)
             Text(alt).font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
@@ -683,7 +763,8 @@ struct TrendKarti: View {
                 if let evre = g.uykuEvre, !evre.isEmpty {
                     ForEach(Renk.evreSirasi.filter { evre[$0] != nil }, id: \.self) { k in
                         BarMark(x: .value("Gün", g.gun), y: .value("Saat", Double(evre[k] ?? 0) / 60), width: .ratio(0.5))
-                            .foregroundStyle(Renk.evre(k).opacity(seciliGun == nil || seciliGun == g.gun ? 1 : 0.3))
+                            .foregroundStyle(Renk.evre(k).opacity(evreParlakligi(g.gun, k)))
+                            .shadow(color: seciliGun == g.gun && seciliEvre == k ? Renk.evre(k).opacity(0.9) : .clear, radius: 6)
                     }
                 } else {
                     let v = Double(g.uykuDk ?? 0) / 60
@@ -702,7 +783,14 @@ struct TrendKarti: View {
         .chartYScale(domain: 0...tepe)
         .chartXAxis { gunEkseni() }
         .chartYAxis(.hidden)
-        .chartXSelection(value: $seciliGun)
+        .chartOverlay { grafik in
+            GeometryReader { geo in
+                Rectangle().fill(.clear).contentShape(Rectangle())
+                    .onContinuousHover { durum in
+                        if case .active(let p) = durum { isaretle(p, grafik, geo) } else { seciliGun = nil; seciliEvre = nil }
+                    }
+            }
+        }
     }
 
     var nabizTrend: some View {
