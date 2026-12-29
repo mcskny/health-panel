@@ -1,9 +1,9 @@
 #!/bin/zsh
 # Builds the app, installs it as ~/Applications/Health Panel.app and starts it at login. The old app stays if the build fails.
 set -e
+cd "${0:A:h}"
 
 main() {
-  cd "${0:A:h}"
   local config="$HOME/.config/health-panel/config.json"
   if [[ ! -f "$config" ]]; then
     mkdir -p "${config:h}"
