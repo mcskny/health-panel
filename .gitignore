@@ -1,0 +1,10 @@
+.build/
+__pycache__/
+.DS_Store
+# kişisel ayar, anahtar ve veri asla repoya girmez
+ayar.json
+anahtar
+*.db
+ham/
+kasa/
+eklenti.py
