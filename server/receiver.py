@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Receives HC Webhook data, stores it in SQLite, scores each day and writes Markdown health notes."""
-import gzip, hmac, json, os, sqlite3, sys, time, urllib.request
+import functools, gzip, hmac, json, os, re, shutil, sqlite3, sys, tempfile, threading, time, urllib.request
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,15 +10,19 @@ from zoneinfo import ZoneInfo
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 import score
 try:
-    import plugin         # optional: setup(), note_lines(day), get(handler, path, query), post(handler, path); skipped if absent
-except ImportError:
+    # Optional: setup(), note_lines(day), get(handler, path, query), post(handler, path); skipped if absent.
+    # get() and post() run before the key is checked, so a plugin must check access to its own paths.
+    import plugin
+except ModuleNotFoundError as e:
+    if e.name != 'plugin':
+        raise
     plugin = None
 
 DATA = os.environ.get('HEALTH_DATA') or os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(DATA, 'veri.db')
 RAW = os.path.join(DATA, 'raw')
 AYAR = {'language': 'en', 'timezone': 'Europe/Istanbul', 'vault': os.path.join(DATA, 'vault'), 'notes_path': 'notes/health',
-        'wake_time': '07:00', 'age': 30, 'source_note': None, 'sources': ['nl.appyhapps.healthsync'], 'path': '/health'}
+        'wake_time': '07:00', 'age': 30, 'source_note': None, 'sources': ['nl.appyhapps.healthsync'], 'path': '/health', 'raw_days': 30}
 if os.path.exists(os.path.join(DATA, 'config.json')):
     with open(os.path.join(DATA, 'config.json')) as f:
         AYAR.update(json.load(f))
@@ -30,7 +34,32 @@ KALKIS = AYAR['wake_time']
 KOK = '/' + AYAR['path'].strip('/')         # URL prefix
 KEY = open(os.path.join(DATA, 'key')).read().strip()
 PORT = int(os.environ.get('HEALTH_PORT', '8787'))
-MAX_BODY = 20 * 1024 * 1024
+MAX_BODY = 5 * 1024 * 1024
+EN_COK_ISTEK = 32                           # requests handled at once; more are refused, so memory stays bounded
+EN_COK_GUN = 60                             # days one payload may touch
+KILIT = threading.RLock()                   # one writer or summary at a time
+
+
+def kilitli(f):
+    @functools.wraps(f)
+    def g(*a, **k):
+        with KILIT:
+            return f(*a, **k)
+    return g
+
+
+def yaz(yol, metin):
+    """Replaces a note in one step; the temporary name is unique, so two writers cannot collide."""
+    os.makedirs(os.path.dirname(yol), exist_ok=True)
+    fd, gecici = tempfile.mkstemp(dir=os.path.dirname(yol), prefix='.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            f.write(metin)
+        os.replace(gecici, yol)
+    except BaseException:
+        os.unlink(gecici)
+        raise
+
 
 # Health Connect sleep stage codes (SleepSessionRecord.STAGE_TYPE_*) and the internal names used in the data and the API
 UYKU = {'0': 'bilinmiyor', '1': 'uyanık', '2': 'uyku', '3': 'yatak dışı', '4': 'hafif', '5': 'derin', '6': 'REM', '7': 'yatakta uyanık',
@@ -74,7 +103,7 @@ IZINLI_KAYNAK = set(AYAR['sources'])
 
 
 def db():
-    c = sqlite3.connect(DB)
+    c = sqlite3.connect(DB, timeout=15)
     c.execute('CREATE TABLE IF NOT EXISTS kayit (anahtar TEXT PRIMARY KEY, tur TEXT, gun TEXT, kid TEXT, veri TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS geri (gun TEXT, kaynak TEXT, deger INTEGER, zaman TEXT, PRIMARY KEY (gun, kaynak))')
     c.execute('CREATE TABLE IF NOT EXISTS puan_gun (gun TEXT PRIMARY KEY, bilesen TEXT)')
@@ -107,8 +136,94 @@ def kayit_anahtari(tur, r):
     return tur + '|t|' + t, None
 
 
+# Everything in a payload ends up in the database, and some of it in notes that people and AI assistants read.
+# So a record keeps only the fields below: numbers inside a plausible range, valid times and known words. Anything else is dropped.
+NABIZ, ORAN = (20, 260), (0, 100)
+SAYI = {'count': (0, 200000), 'meters': (0, 1e6), 'calories': (0, 20000), 'floors': (0, 5000), 'duration_seconds': (0, 172800),
+        'bpm': NABIZ, 'avg_heart_rate_bpm': NABIZ, 'max_heart_rate_bpm': NABIZ, 'percentage': ORAN, 'rmssd_millis': (0.1, 1000),
+        'celsius': (0, 60), 'delta_celsius': (-20, 20), 'avg_delta_celsius': (-20, 20), 'rate': (1, 100), 'kilograms': (1, 700),
+        'liters': (0, 50), 'systolic': (20, 350), 'diastolic': (10, 250), 'ml_per_kg_per_min': (1, 120), 'value': (0, 1000),
+        'distance_meters': (0, 1e6), 'steps': (0, 200000)}
+TOPLU = {'heart_rate': NABIZ, 'heart_rate_variability': (0.1, 1000), 'oxygen_saturation': ORAN, 'respiratory_rate': (1, 100),
+         'skin_temperature': (-20, 20)}     # range of avg, min and max in aggregated records
+ZAMAN = ('time', 'start_time', 'end_time', 'session_end_time')
+# Accepted record types and the field each needs (one of them, if several). Other types are not used, so they are not stored.
+GEREKLI = {'steps': ['count'], 'distance': ['meters'], 'active_calories': ['calories'], 'total_calories': ['calories'],
+           'floors_climbed': ['floors'], 'sleep': ['duration_seconds'], 'heart_rate': ['bpm', 'avg'], 'resting_heart_rate': ['bpm'],
+           'heart_rate_variability': ['rmssd_millis', 'avg'], 'oxygen_saturation': ['percentage', 'avg'], 'respiratory_rate': ['rate', 'avg'],
+           'skin_temperature': ['delta_celsius', 'avg_delta_celsius'], 'body_temperature': ['celsius'], 'vo2_max': ['ml_per_kg_per_min'],
+           'exercise': ['duration_seconds'], 'weight': ['kilograms'], 'height': ['meters'], 'bmi': ['value'], 'body_fat': ['percentage'],
+           'hydration': ['liters'], 'blood_pressure': ['systolic'], 'mindfulness': ZAMAN}
+KAYNAK = re.compile(r'[A-Za-z0-9._-]{1,120}')
+
+
+def gecerli_zaman(x):
+    if not isinstance(x, str) or len(x) > 40:
+        return False
+    try:
+        t = zaman(x)
+        return t is not None and 2010 <= t.year and t <= datetime.now(TZ) + timedelta(hours=1)
+    except (ValueError, OverflowError):
+        return False
+
+
+def temizle(tur, r):
+    """The safe part of a record, or None if a known field is wrong."""
+    if not isinstance(r, dict):
+        return None
+    o = {}
+    for k, v in r.items():
+        sinir = TOPLU.get(tur) if k in ('avg', 'min', 'max') else SAYI.get(k)
+        if v is None:
+            continue
+        if k in ZAMAN:
+            if not gecerli_zaman(v):
+                return None
+            o[k] = v
+        elif sinir:
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not sinir[0] <= v <= sinir[1]:
+                return None
+            o[k] = v
+    if tur in GEREKLI and not any(k in o for k in GEREKLI[tur]):
+        return None
+    if tur == 'exercise':
+        if 'start_time' not in o:
+            return None
+        ad = str(r.get('type')).replace('EXERCISE_TYPE_', '')
+        o['type'] = ad if ad in EGZERSIZ or ad.replace('_', ' ').lower() in EGZERSIZ.values() else '0'
+    if tur == 'sleep':
+        evreler = r.get('stages') or []
+        if not isinstance(evreler, list) or 'session_end_time' not in o:
+            return None
+        o['stages'] = []
+        for e in evreler:
+            t = temizle('stage', e)
+            if t is None:
+                return None
+            o['stages'].append(dict(t, stage=str(e.get('stage')) if str(e.get('stage')) in UYKU else '0'))
+    m = r.get('metadata')
+    if isinstance(m, dict):
+        o['metadata'] = {k: m[k] for k in ('id', 'data_origin') if isinstance(m.get(k), str) and len(m[k]) <= 200}
+    return o
+
+
+def oku_json(govde):
+    """JSON object, or ValueError. NaN and Infinity are not JSON and would break every later calculation."""
+    def yok(x):
+        raise ValueError(x)
+    try:
+        p = json.loads(govde, parse_constant=yok)
+    except RecursionError:
+        raise ValueError('too deep') from None
+    if not isinstance(p, dict):
+        raise ValueError('not an object')
+    return p
+
+
+@kilitli
 def isle(payload):
-    gunler = set()
+    """Stores a payload. Returns the days it changed and how many records were dropped."""
+    gunler, kayitlar, atilan = set(), [], 0
     c = db()
     with c:
         for tur, liste in payload.items():
@@ -116,37 +231,51 @@ def isle(payload):
                 continue
             if tur == 'deleted':
                 for d in liste:
-                    for (gun,) in c.execute('SELECT gun FROM kayit WHERE kid = ?', (d.get('id'),)):
-                        gunler.add(gun)
-                    c.execute('DELETE FROM kayit WHERE kid = ?', (d.get('id'),))
+                    kid = d.get('id') if isinstance(d, dict) else None
+                    if isinstance(kid, str):
+                        gunler.update(g for (g,) in c.execute('SELECT gun FROM kayit WHERE kid = ?', (kid,)))
+                        c.execute('DELETE FROM kayit WHERE kid = ?', (kid,))
                 continue
-            for r in liste:
-                if not isinstance(r, dict):
-                    continue
-                kaynak = (r.get('metadata') or {}).get('data_origin')
-                if kaynak and kaynak not in IZINLI_KAYNAK:
+            if tur not in GEREKLI:
+                atilan += len(liste)
+                continue
+            for ham in liste:
+                m = ham.get('metadata') if isinstance(ham, dict) else None
+                kaynak = m.get('data_origin') if isinstance(m, dict) else None
+                if kaynak and (not isinstance(kaynak, str) or kaynak not in IZINLI_KAYNAK):
+                    kaynak = kaynak if isinstance(kaynak, str) and KAYNAK.fullmatch(kaynak) else '(invalid name)'
                     c.execute('INSERT INTO elenen VALUES (?, ?, 1, ?) ON CONFLICT (kaynak, tur) DO UPDATE SET sayi = sayi + 1, son = excluded.son',
-                              (str(kaynak)[:200], tur, datetime.now(TZ).isoformat(timespec='minutes')))
+                              (kaynak, tur, datetime.now(TZ).isoformat(timespec='minutes')))
                     continue
-                t = kayit_zamani(tur, r)
+                r = temizle(tur, ham)
+                t = kayit_zamani(tur, r) if r else None
                 if t is None:
+                    atilan += 1
                     continue
-                gun = t.date().isoformat()
-                anahtar, kid = kayit_anahtari(tur, r)
-                c.execute('INSERT OR REPLACE INTO kayit VALUES (?, ?, ?, ?, ?)',
-                          (anahtar, tur, gun, kid, json.dumps(r, ensure_ascii=False)))
-                gunler.add(gun)
+                kayitlar.append((t.date().isoformat(), tur, r))
+        son_gunler = set(sorted({k[0] for k in kayitlar})[-EN_COK_GUN:])
+        for gun, tur, r in kayitlar:
+            if gun not in son_gunler:
+                atilan += 1
+                continue
+            anahtar, kid = kayit_anahtari(tur, r)
+            c.execute('INSERT OR REPLACE INTO kayit VALUES (?, ?, ?, ?, ?)', (anahtar, tur, gun, kid, json.dumps(r, ensure_ascii=False)))
+            gunler.add(gun)
     c.close()
-    for gun in sorted(gunler):
-        not_yaz(gun)
-    haftalar = {}
-    for gun in sorted(gunler):
-        haftalar[hafta_gunleri(gun)[0]] = gun
-    for gun in haftalar.values():
-        hafta_yaz(gun)
-    if gunler:
-        durum_yaz()
-    return gunler
+    guncelle(sorted(gunler)[-EN_COK_GUN:])
+    return gunler, atilan
+
+
+def guncelle(gunler):
+    """Rewrites the notes of the given days. One failing note must not block the others or the phone's next sync."""
+    isler = [(not_yaz, g) for g in gunler]
+    isler += [(hafta_yaz, g) for g in {hafta_gunleri(g)[0]: g for g in gunler}.values()]
+    isler += [(durum_yaz,)] if gunler else []
+    for f, *a in isler:
+        try:
+            f(*a)
+        except Exception as e:
+            print('note failed:', f.__name__, *a, type(e).__name__, file=sys.stderr)
 
 
 def sure(sn):
@@ -190,7 +319,8 @@ EGZERSIZ_TR = {'other workout': 'antrenman', 'walking': 'yürüyüş', 'running'
 
 def egzersiz_adi(t):
     t = str(t).replace('EXERCISE_TYPE_', '')
-    return EGZERSIZ.get(t, t.replace('_', ' ').lower())
+    t = EGZERSIZ.get(t, t.replace('_', ' ').lower())
+    return t if t in EGZERSIZ.values() else 'other workout'
 
 
 def gun_turleri(c, gun):
@@ -245,7 +375,7 @@ def ana_uyku(turler):
 def gun_ozeti(turler, gun):
     o = {'gun': gun}
     if turler['steps']:
-        o['adim'] = sum(r.get('count', 0) for r in turler['steps'])
+        o['adim'] = round(sum(r.get('count', 0) for r in turler['steps']))    # the app expects whole numbers
         saatlik = [0] * 24
         var = False
         for r in turler['steps']:
@@ -254,7 +384,7 @@ def gun_ozeti(turler, gun):
                 saatlik[t.hour] += r.get('count', 0)
                 var = True
         if var:
-            o['adim_saatlik'] = saatlik
+            o['adim_saatlik'] = [round(x) for x in saatlik]
     if turler['distance']:
         o['mesafe_km'] = round(sum(r.get('meters', 0) for r in turler['distance']) / 1000, 2)
     if turler['active_calories']:
@@ -273,7 +403,7 @@ def gun_ozeti(turler, gun):
         if evre:
             o['uyku_evre'] = dict(evre)
             # The session length includes minutes awake in bed; they are subtracted from sleep time.
-            o['uyku_dk'] -= sum(evre.get(k, 0) for k in ('uyanık', 'yatakta uyanık', 'yatak dışı'))
+            o['uyku_dk'] = max(0, o['uyku_dk'] - sum(evre.get(k, 0) for k in ('uyanık', 'yatakta uyanık', 'yatak dışı')))
         hrv_g, nabiz_g = gece_olcum(turler, 'heart_rate_variability'), gece_olcum(turler, 'heart_rate')
         sic_g = sorted(v for v in gece_olcum(turler, 'body_temperature') if 28 <= v <= 42)
         if len(hrv_g) >= 6:
@@ -304,7 +434,7 @@ def gun_ozeti(turler, gun):
         o['antrenman'] = [{'tur': egzersiz_adi(r.get('type', '')),
                            'bas': r.get('start_time'), 'dk': round(r.get('duration_seconds', 0) / 60),
                            'km': round(r.get('distance_meters', 0) / 1000, 2) if r.get('distance_meters') else None,
-                           'nabiz': r.get('avg_heart_rate_bpm')} for r in sorted(turler['exercise'], key=lambda r: r.get('start_time', ''))]
+                           'nabiz': round(r['avg_heart_rate_bpm']) if r.get('avg_heart_rate_bpm') else None} for r in sorted(turler['exercise'], key=lambda r: r.get('start_time', ''))]
     if turler['floors_climbed']:
         o['kat'] = round(sum(r.get('floors', 0) for r in turler['floors_climbed']))
     if turler['weight']:
@@ -380,13 +510,17 @@ def puanla(c, o, onceki, et=None):
     return o
 
 
+@kilitli
 def geri_kaydet(gun, kaynak, deger):
     """How the user feels (1-5) or the Huawei score (0-100). Bad input raises ValueError."""
     kaynak = 'his' if kaynak == 'feeling' else kaynak
     if kaynak not in score.KAYNAKLAR or isinstance(deger, bool) or not isinstance(deger, int):
         raise ValueError('source or value')
+    if not isinstance(gun, str):
+        raise ValueError('day')
+    gun = datetime.strptime(gun, '%Y-%m-%d').date().isoformat()   # '2026-1-5' becomes '2026-01-05'
     alt, ust = score.KAYNAKLAR[kaynak]
-    if not alt <= deger <= ust or not isinstance(gun, str) or datetime.strptime(gun, '%Y-%m-%d').date() > datetime.now(TZ).date():
+    if not alt <= deger <= ust or not '2010-01-01' <= gun <= datetime.now(TZ).date().isoformat():
         raise ValueError('out of range')
     c = db()
     with c:
@@ -396,6 +530,7 @@ def geri_kaydet(gun, kaynak, deger):
     durum_yaz()
 
 
+@kilitli
 def ozet(gun_sayisi):
     bugun = datetime.now(TZ).date()
     c = db()
@@ -463,6 +598,7 @@ def ogrenme_yazisi(m):
              f"{m['geri_gun']} days of feedback collected, but adjusting the weights does not yet give better predictions; initial weights apply.")
 
 
+@kilitli
 def durum_yaz():
     """Single page read by the second brain when talking about the day: latest scores, debt, tonight's target, 7-day trend."""
     c = db()
@@ -518,14 +654,15 @@ def durum_yaz():
     s += ['', T(f'Hesap ve sınırlar: [[{AYAR["source_note"]}]]', f'Method and limits: [[{AYAR["source_note"]}]]')] if AYAR['source_note'] else []
     s += ['', T(f'_Son güncelleme: {datetime.now(TZ):%Y-%m-%d %H:%M}_', f'_Last updated: {datetime.now(TZ):%Y-%m-%d %H:%M}_')]
     yol = os.path.join(NOTES, 'durum.md')
-    with open(yol + '.tmp', 'w') as f:
-        f.write(DURUM_BASLIK + '\n'.join(s) + '\n')
-    os.replace(yol + '.tmp', yol)
+    yaz(yol, DURUM_BASLIK + '\n'.join(s) + '\n')
 
 
+@kilitli
 def hafta_yaz(gun):
     bugun = datetime.now(TZ).date().isoformat()
     gunler = [g for g in hafta_gunleri(gun) if g <= bugun]
+    if not gunler:
+        return
     onceki = hafta_gunleri((datetime.fromisoformat(gun).date() - timedelta(days=7)).isoformat())
     c = db()
     tum = ozetler(c, datetime.fromisoformat(gunler[-1]).date(), len(gunler) + 30)
@@ -650,12 +787,10 @@ def hafta_yaz(gun):
                  f'{str(dk) + T(" dk", " min") if dk else "–"} |')
     s += ['', T(f'_Son güncelleme: {datetime.now(TZ):%Y-%m-%d %H:%M}_', f'_Last updated: {datetime.now(TZ):%Y-%m-%d %H:%M}_')]
     os.makedirs(NOTES, exist_ok=True)
-    gecici = yol + '.tmp'
-    with open(gecici, 'w') as f:
-        f.write('\n'.join(s) + '\n')
-    os.replace(gecici, yol)
+    yaz(yol, '\n'.join(s) + '\n')
 
 
+@kilitli
 def not_yaz(gun):
     c = db()
     turler = gun_turleri(c, gun)
@@ -719,7 +854,7 @@ def not_yaz(gun):
             satir = T(f"- {basla:%H:%M} → {bit:%H:%M}, toplam **{sure(r.get('duration_seconds', 0))}**", f"- {basla:%H:%M} → {bit:%H:%M}, total **{sure(r.get('duration_seconds', 0))}**") if bit else T('- Uyku', '- Sleep')
             evre = defaultdict(int)
             for e in r.get('stages') or []:
-                evre[UYKU.get(str(e.get('stage')), str(e.get('stage')))] += e.get('duration_seconds', 0)
+                evre[UYKU.get(str(e.get('stage')), 'bilinmiyor')] += e.get('duration_seconds', 0)
             if evre:
                 satir += ' (' + ', '.join(f'{evre_adi(k)} {sure(v)}' for k, v in sorted(evre.items(), key=lambda x: -x[1])) + ')'
             s.append(satir)
@@ -773,21 +908,10 @@ def not_yaz(gun):
     if olcum:
         s += [T('## Diğer ölçümler', '## Other measurements')] + olcum + ['']
 
-    bilinen = {'steps', 'distance', 'active_calories', 'total_calories', 'floors_climbed', 'sleep', 'heart_rate',
-               'resting_heart_rate', 'heart_rate_variability', 'oxygen_saturation', 'respiratory_rate',
-               'skin_temperature', 'vo2_max', 'exercise', 'weight', 'body_fat', 'hydration', 'body_temperature',
-               'blood_pressure', 'mindfulness', 'bmi', 'height', 'basal_metabolic_rate'}
-    kalan = sorted(t for t in turler if t not in bilinen and not t.startswith('_') and turler[t])
-    if kalan:
-        s += [T('## Ham kayıt sayıları', '## Raw record counts')] + [f'- {t}: {len(turler[t])}' for t in kalan] + ['']
-
     if plugin:
         s += plugin.note_lines(gun)
     s.append(T(f'_Son güncelleme: {datetime.now(TZ):%Y-%m-%d %H:%M}_', f'_Last updated: {datetime.now(TZ):%Y-%m-%d %H:%M}_'))
-    gecici = yol + '.tmp'
-    with open(gecici, 'w') as f:
-        f.write('\n'.join(s) + '\n')
-    os.replace(gecici, yol)
+    yaz(yol, '\n'.join(s) + '\n')
 
 
 if plugin:
@@ -806,7 +930,52 @@ def uc(yol):
     return ESKI_UC.get(yol[len(KOK) + 1:], yol[len(KOK) + 1:])
 
 
+def ham_sakla(govde):
+    """Keeps the raw payload for troubleshooting: 'raw_days' days (null: forever, 0: never), and never fills the disk."""
+    gun_say = AYAR['raw_days']
+    if gun_say == 0 or shutil.disk_usage(DATA).free < 2**30:
+        return
+    simdi = datetime.now(TZ)
+    klasor = os.path.join(RAW, f'{simdi:%Y-%m-%d}')
+    if not os.path.isdir(klasor):
+        os.makedirs(klasor)
+        if gun_say:
+            sinir = (simdi - timedelta(days=gun_say)).date().isoformat()
+            for eski in os.listdir(RAW):
+                if re.fullmatch(r'\d{4}-\d\d-\d\d', eski) and eski < sinir:
+                    shutil.rmtree(os.path.join(RAW, eski), ignore_errors=True)
+    with gzip.open(os.path.join(klasor, f'{simdi:%H%M%S-%f}.json.gz'), 'wb') as f:
+        f.write(govde)
+
+
+class Sunucu(ThreadingHTTPServer):
+    daemon_threads = True
+    yer = threading.BoundedSemaphore(EN_COK_ISTEK)
+    bekle = 2           # seconds a new request waits for a free place
+
+    def process_request(self, istek, adres):
+        if not self.yer.acquire(timeout=self.bekle):
+            return self.shutdown_request(istek)
+        try:
+            super().process_request(istek, adres)
+        except BaseException:
+            self.yer.release()
+            raise
+
+    def process_request_thread(self, istek, adres):
+        try:
+            super().process_request_thread(istek, adres)
+        finally:
+            self.yer.release()
+
+    def handle_error(self, istek, adres):
+        print('request failed:', type(sys.exc_info()[1]).__name__, file=sys.stderr)
+
+
 class Isleyici(BaseHTTPRequestHandler):
+    timeout = 15        # seconds a silent connection may stay open
+    govde_yeri = threading.BoundedSemaphore(2)
+
     def _cevap(self, kod, govde):
         b = json.dumps(govde).encode()
         self.send_response(kod)
@@ -815,7 +984,37 @@ class Isleyici(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b)
 
+    def _yetkili(self):
+        # Compared as bytes: compare_digest refuses text with non-ASCII characters.
+        return hmac.compare_digest(self.headers.get('x-api-key', '').encode('utf-8', 'replace'), KEY.encode())
+
+    def _govde(self, n):
+        """Reads the body within 60 seconds in total, or returns None."""
+        parcalar, son = [], time.monotonic() + 60
+        while n > 0:
+            p = self.rfile.read1(min(n, 65536)) if time.monotonic() < son else b''
+            if not p:
+                return None
+            parcalar.append(p)
+            n -= len(p)
+        return b''.join(parcalar)
+
     def do_GET(self):
+        self._dene(self._get)
+
+    def do_POST(self):
+        self._dene(self._post)
+
+    def _dene(self, f):
+        try:
+            f()
+        except OSError:         # the other side closed the connection or went silent
+            self.close_connection = True
+        except Exception as e:
+            print('request failed:', type(e).__name__, file=sys.stderr)
+            self._cevap(500, {'ok': False})
+
+    def _get(self):
         yol, _, sorgu = self.path.partition('?')
         if uc(yol) == 'status':
             return self._cevap(200, {'ok': True})
@@ -823,7 +1022,7 @@ class Isleyici(BaseHTTPRequestHandler):
             return
         if uc(yol) != 'summary':
             return self._cevap(404, {'ok': False})
-        if not hmac.compare_digest(self.headers.get('x-api-key', ''), KEY):
+        if not self._yetkili():
             return self._cevap(401, {'ok': False})
         n = 30
         for parca in sorgu.split('&'):
@@ -834,42 +1033,46 @@ class Isleyici(BaseHTTPRequestHandler):
                     pass
         self._cevap(200, ozet(n))
 
-    def do_POST(self):
-        if plugin and plugin.post(self, self.path.partition('?')[0]):
+    def _post(self):
+        yol = self.path.partition('?')[0]
+        if plugin and plugin.post(self, yol):
             return
-        if uc(self.path) not in ('', 'feedback'):
+        if uc(yol) not in ('', 'feedback'):
             return self._cevap(404, {'ok': False})
-        if not hmac.compare_digest(self.headers.get('x-api-key', ''), KEY):
+        if not self._yetkili():
             return self._cevap(401, {'ok': False})
-        n = int(self.headers.get('Content-Length') or 0)
-        if n <= 0 or n > MAX_BODY:
+        n = self.headers.get('Content-Length') or ''
+        if not re.fullmatch(r'[0-9]{1,9}', n):
+            return self._cevap(411, {'ok': False})
+        if not 0 < int(n) <= MAX_BODY:
             return self._cevap(413, {'ok': False})
-        govde = self.rfile.read(n)
-        try:
-            payload = json.loads(govde)
-        except ValueError:
-            return self._cevap(400, {'ok': False})
-        if uc(self.path) == 'feedback':
-            try:
-                geri_kaydet(payload['gun'], payload['kaynak'], payload['deger'])
-            except (KeyError, TypeError, ValueError):
-                return self._cevap(400, {'ok': False})
-            return self._cevap(200, {'ok': True})
-        if isinstance(payload, dict) and payload.get("test") is True:
-            return self._cevap(200, {"ok": True, "test": True})
-        gun = datetime.now(TZ)
-        klasor = os.path.join(RAW, f'{gun:%Y-%m-%d}')
-        os.makedirs(klasor, exist_ok=True)
-        with gzip.open(os.path.join(klasor, f'{gun:%H%M%S-%f}.json.gz'), 'wb') as f:
-            f.write(govde)
-        gunler = isle(payload)
-        self._cevap(200, {'ok': True, 'gunler': sorted(gunler)})
+        with self.govde_yeri:
+            govde = self._govde(int(n))
+            if govde is None:
+                return self._cevap(408, {'ok': False})
+            with KILIT:
+                try:
+                    payload = oku_json(govde)
+                except ValueError:
+                    return self._cevap(400, {'ok': False})
+                if uc(yol) == 'feedback':
+                    try:
+                        geri_kaydet(payload['gun'], payload['kaynak'], payload['deger'])
+                    except (KeyError, TypeError, ValueError):
+                        return self._cevap(400, {'ok': False})
+                    return self._cevap(200, {'ok': True})
+                if payload.get('test') is True:
+                    return self._cevap(200, {'ok': True, 'test': True})
+                ham_sakla(govde)
+                gunler, atilan = isle(payload)
+        self._cevap(200, {'ok': True, 'gunler': sorted(gunler), 'dropped': atilan})
 
     def log_message(self, fmt, *args):
         sys.stderr.write('%s %s\n' % (time.strftime('%F %T'), fmt % args))
 
 
 if __name__ == '__main__':
+    os.umask(0o077)      # health data is for this user only
     komut = sys.argv[1] if len(sys.argv) > 1 else ''
     if komut == 'rebuild':                              # write all notes again
         c = db()
@@ -889,8 +1092,12 @@ if __name__ == '__main__':
             except OSError:
                 time.sleep(0.5)
         sys.exit(1)
+    elif komut == 'notes-path':                         # used by install.sh
+        print(NOTES)
     elif komut:
-        sys.exit('commands: rebuild, sources, feedback DAY feeling|huawei VALUE, ping')
+        sys.exit('commands: rebuild, sources, notes-path, feedback DAY feeling|huawei VALUE, ping')
     else:
+        if len(KEY) < 16:
+            sys.exit('The key file is empty or too short; run install.sh to create a new key.')
         os.makedirs(RAW, exist_ok=True)
-        ThreadingHTTPServer(('127.0.0.1', PORT), Isleyici).serve_forever()
+        Sunucu(('127.0.0.1', PORT), Isleyici).serve_forever()

@@ -5,5 +5,6 @@
   "notes_path": "notes/health",
   "wake_time": "07:00",
   "age": 30,
+  "raw_days": 30,
   "sources": ["nl.appyhapps.healthsync"]
 }
