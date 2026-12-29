@@ -60,7 +60,7 @@ You should see `{"ok": true}`. Then read your key; steps 3 and 4 need it:
 cat ~/health-panel-data/key
 ```
 
-Optional settings live in `~/health-panel-data/config.json`: `language` of the notes (`en` or `tr`), `timezone`, `wake_time`, `age` and `sources` (accepted source apps). Run `sudo systemctl restart health-panel` after a change.
+Optional settings live in `~/health-panel-data/config.json`: `language` of the notes (`en` or `tr`), `timezone`, `wake_time`, `age` and `sources` (accepted source apps). `raw_days` says how long raw payloads are kept for troubleshooting (`0`: never, `null`: forever). Run `sudo systemctl restart health-panel` after a change. If you change `vault` or `notes_path`, run `./install.sh` again instead: the service may write only to the folders set there.
 
 ### 2. Add HTTPS
 
@@ -69,6 +69,9 @@ The service only listens on `127.0.0.1`, so expose it over HTTPS. Install [Caddy
 ```
 YOUR-DOMAIN {
 	handle /health* {
+		request_body {
+			max_size 5MB
+		}
 		reverse_proxy 127.0.0.1:8787
 	}
 	handle {
@@ -137,7 +140,7 @@ On the server, or on the Mac if you prefer the terminal, run this in the folder 
 ./update.sh
 ```
 
-It downloads the changes, lists them, tests or builds them and only then installs them. If that fails, it goes back to the previous version. Your settings, key and data are never touched. Keep the cloned folder: updates run from it.
+It downloads the newest release, checks its signature, lists the changes, tests or builds them and only then installs them. A release that is not signed with the key in `allowed_signers` is never installed, even if someone takes over the GitHub repository. If that fails, it goes back to the previous version. Your settings, key and data are never touched. Keep the cloned folder: updates run from it.
 
 ## Editing the panel
 
@@ -171,6 +174,16 @@ python3 -I ~/health-panel-data/receiver.py feedback 2026-01-15 huawei 62
 ```
 
 After 8 days of feedback the system fits the weights to your answers. The model is tested by predicting each day without having seen it, and is used only if it beats the starting weights by at least 7%. Each day is scored using only earlier answers, so past scores do not shift. Answering before you look at the score gives better results.
+
+## Security
+
+- Every request needs the key, and the server listens only on `127.0.0.1`. HTTPS comes from Caddy.
+- The service runs in a sandbox: it sees only its own folder and the notes folder, cannot use `sudo` and cannot open connections to other machines.
+- Records are checked before they are stored: only known fields with plausible values are kept, so text from a payload cannot reach the notes.
+- The Mac app talks to the server only over HTTPS and does not follow redirects. For live heart rate it remembers the first watch it connects to; use **Forget this watch** in the gear menu to change it.
+- If you use an `sslip.io` address and your server's IP will change, stop the phone and the Mac app first and create a new key afterwards. The next owner of that IP could otherwise receive your data. A domain of your own avoids this.
+- If you turn on Caddy's access log, leave out the `x-api-key` header.
+- To change the key: delete `~/health-panel-data/key`, run `./install.sh` on the server and enter the new key on the phone and the Mac.
 
 ## Troubleshooting
 

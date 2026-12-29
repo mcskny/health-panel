@@ -60,7 +60,7 @@ curl http://127.0.0.1:8787/health/status
 cat ~/health-panel-data/key
 ```
 
-Notlar İngilizce üretilir; Türkçe istersen `~/health-panel-data/config.json` içinde `language` değerini `tr` yap. Kalkış saati (`wake_time`), yaş (`age`) ve saat dilimi (`timezone`) de oradadır. Değişiklikten sonra `sudo systemctl restart health-panel` çalıştır.
+Notlar İngilizce üretilir; Türkçe istersen `~/health-panel-data/config.json` içinde `language` değerini `tr` yap. Kalkış saati (`wake_time`), yaş (`age`) ve saat dilimi (`timezone`) de oradadır. `raw_days`, ham paketlerin sorun giderme için kaç gün saklanacağını belirler (`0`: hiç, `null`: süresiz). Değişiklikten sonra `sudo systemctl restart health-panel` çalıştır. `vault` ya da `notes_path` değiştirirsen bunun yerine `./install.sh`'yi yeniden çalıştır; servis yalnız orada belirlenen klasörlere yazabilir.
 
 ### 2. HTTPS aç
 
@@ -69,6 +69,9 @@ Servis yalnız sunucunun içinden erişilir (`127.0.0.1`); dışarıya HTTPS ile
 ```
 ALAN-ADIN {
 	handle /health* {
+		request_body {
+			max_size 5MB
+		}
 		reverse_proxy 127.0.0.1:8787
 	}
 	handle {
@@ -137,7 +140,7 @@ Sunucuda (ya da Mac'te terminalden) klonladığın klasörde:
 ./update.sh
 ```
 
-Değişiklikleri indirir, listeler, sınar ya da derler, ancak ondan sonra kurar. Olmazsa önceki sürüme döner. Ayarlarına, anahtarına ve verine dokunmaz. Klonladığın klasörü silme; güncelleme oradan çalışır.
+En yeni sürümü indirir, imzasını denetler, değişiklikleri listeler, sınar ya da derler, ancak ondan sonra kurar. `allowed_signers` içindeki anahtarla imzalanmamış sürüm hiçbir zaman kurulmaz; GitHub reposu ele geçirilse bile. Olmazsa önceki sürüme döner. Ayarlarına, anahtarına ve verine dokunmaz. Klonladığın klasörü silme; güncelleme oradan çalışır.
 
 ## Paneli düzenle
 
@@ -171,6 +174,16 @@ python3 -I ~/health-panel-data/receiver.py feedback 2026-01-15 huawei 62
 ```
 
 8 günlük geri bildirimden sonra sistem, ağırlıkları senin cevaplarına uyduran bir model kurar. Model, her günü o günü görmeden tahmin ederek sınanır ve ancak başlangıç ağırlıklarından en az %7 iyiyse kullanılır. Her gün yalnız kendinden önceki cevaplarla puanlanır; geçmiş puanlar sonradan oynamaz. Cevabı puana bakmadan vermek daha iyi sonuç verir.
+
+## Güvenlik
+
+- Her istek anahtar ister ve sunucu yalnız `127.0.0.1` üzerinde dinler. HTTPS'i Caddy sağlar.
+- Servis kapalı bir alanda çalışır: yalnız kendi klasörünü ve not klasörünü görür, `sudo` kullanamaz, başka makinelere bağlanamaz.
+- Kayıtlar saklanmadan önce denetlenir: yalnız bilinen alanlar ve makul değerler kalır, paketteki metin notlara ulaşamaz.
+- Mac uygulaması sunucuyla yalnız HTTPS üzerinden konuşur ve yönlendirmeleri izlemez. Canlı nabızda ilk bağlandığı saati hatırlar; değiştirmek için dişli menüsündeki **Saati unut**'u kullan.
+- `sslip.io` adresi kullanıyorsan ve sunucunun IP'si değişecekse önce telefonu ve Mac uygulamasını durdur, sonra yeni anahtar üret. Yoksa o IP'nin yeni sahibi verini alabilir. Kendi alan adında bu sorun olmaz.
+- Caddy'nin erişim günlüğünü açarsan `x-api-key` başlığını dışarıda bırak.
+- Anahtarı değiştirmek için: `~/health-panel-data/key` dosyasını sil, sunucuda `./install.sh` çalıştır, yeni anahtarı telefona ve Mac'e yaz.
 
 ## Sorun giderme
 
