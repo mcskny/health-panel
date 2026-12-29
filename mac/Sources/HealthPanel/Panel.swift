@@ -875,6 +875,7 @@ struct CanliNabizAyarlari: View {
     var body: some View {
         Toggle(L("Canlı nabız (Bluetooth)", "Live heart rate (Bluetooth)"), isOn: $canli.acik)
         Toggle(L("Canlı nabız demosu", "Live heart rate demo"), isOn: $canli.demo)
+        if canli.hatirlaniyor { Button(L("Saati unut, yenisini ara", "Forget this watch, look for another")) { canli.unut() } }
         Stepper(L("Kalp simgesi eşiği: \(canli.esik) bpm", "Heart icon threshold: \(canli.esik) bpm"), value: $canli.esik, in: 70...180, step: 5)
         Text(L("Durum: \(canli.durum)\(canli.cihazAdi.map { " · \($0)" } ?? "")", "Status: \(canli.durum)\(canli.cihazAdi.map { " · \($0)" } ?? "")"))
     }

@@ -14,11 +14,17 @@ final class Updater: ObservableObject {
 
     static let surum = Bundle.main.object(forInfoDictionaryKey: "HealthPanelCommit") as? String
     static let gunluk = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/HealthPanel-update.log")
-    private let betik: String? = {
+    /// update.sh of the installed copy. It runs with your rights, so it is used only while nobody else can change it.
+    private var betik: String? {
         guard let repo = Bundle.main.object(forInfoDictionaryKey: "HealthPanelRepo") as? String else { return nil }
-        let y = repo + "/update.sh"
-        return FileManager.default.isExecutableFile(atPath: y) ? y : nil
-    }()
+        for p in ["", "/.git", "/.git/config", "/.git/hooks", "/mac", "/mac/install.sh", "/server", "/update.sh"] {
+            guard let o = try? FileManager.default.attributesOfItem(atPath: repo + p),
+                  o[.type] as? FileAttributeType != .typeSymbolicLink,
+                  (o[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+                  let izin = (o[.posixPermissions] as? NSNumber)?.intValue, izin & 0o022 == 0 else { return nil }
+        }
+        return repo + "/update.sh"
+    }
     private var zamanlayici: Timer?
 
     var kullanilir: Bool { betik != nil }
@@ -49,7 +55,7 @@ final class Updater: ObservableObject {
 
     /// The installer quits and reopens the app; the script runs in the background and outlives it.
     func kur() {
-        guard let betik, durum != .kuruluyor else { return }
+        guard let betik, durum != .kuruluyor, durum != .bakiliyor else { return }
         durum = .kuruluyor
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/zsh")

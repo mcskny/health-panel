@@ -10,6 +10,7 @@ struct HealthPanelApp: App {
     @State private var masa = MasaBasi()
 
     init() {
+        umask(0o077)   // cached health data and logs are for this user only
         let a = CommandLine.arguments
         if a.count >= 2, a[1] == "--mesajlar" {
             Onizleme.mesajlar()

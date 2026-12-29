@@ -237,7 +237,7 @@ final class SaglikDeposu: ObservableObject {
         defer { yukleniyor = false }
         istek.cachePolicy = .reloadIgnoringLocalCacheData
         do {
-            let (data, cevap) = try await URLSession.shared.data(for: istek)
+            let (data, cevap) = try await Ayar.oturum.data(for: istek)
             guard (cevap as? HTTPURLResponse)?.statusCode == 200 else {
                 hata = L("Sunucu \((cevap as? HTTPURLResponse)?.statusCode ?? 0) döndü", "Server returned \((cevap as? HTTPURLResponse)?.statusCode ?? 0)")
                 return
@@ -256,7 +256,7 @@ final class SaglikDeposu: ObservableObject {
         guard !demo, let g = bugun?.gun, var istek = Ayar.simdi.istek("/feedback") else { return }
         istek.httpMethod = "POST"
         istek.httpBody = try? JSONSerialization.data(withJSONObject: ["gun": g, "kaynak": "his", "deger": deger])
-        guard let (_, cevap) = try? await URLSession.shared.data(for: istek), (cevap as? HTTPURLResponse)?.statusCode == 200 else {
+        guard let (_, cevap) = try? await Ayar.oturum.data(for: istek), (cevap as? HTTPURLResponse)?.statusCode == 200 else {
             hata = L("Cevap kaydedilemedi", "Could not save your answer")
             return
         }
@@ -265,12 +265,11 @@ final class SaglikDeposu: ObservableObject {
 
     func notuAc() {
         guard let g = bugun?.gun, let klasor = Ayar.simdi.notesFolder else { return }
-        let yol = URL(fileURLWithPath: NSString(string: klasor).expandingTildeInPath).appendingPathComponent("\(g).md")
-        if FileManager.default.fileExists(atPath: yol.path) {
-            NSWorkspace.shared.open(yol)
-        } else {
-            NSWorkspace.shared.open(yol.deletingLastPathComponent())
-        }
+        let k = URL(fileURLWithPath: NSString(string: klasor).expandingTildeInPath)
+        // The day comes from the server; only a plain date may become a file name.
+        let tarih = g.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil
+        let yol = k.appendingPathComponent("\(g).md")
+        NSWorkspace.shared.open(tarih && FileManager.default.fileExists(atPath: yol.path) ? yol : k)
     }
 }
 

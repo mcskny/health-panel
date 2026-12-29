@@ -19,9 +19,20 @@ struct Ayar: Codable {
 
     /// server: "https://your-domain/health"
     func istek(_ ek: String) -> URLRequest? {
-        guard let server, let key, !key.isEmpty, let url = URL(string: server + ek), url.host != nil else { return nil }
+        guard let server, let key, !key.isEmpty, let url = URL(string: server + ek), let host = url.host,
+              url.scheme?.lowercased() == "https" || ["localhost", "127.0.0.1"].contains(host) else { return nil }
         var r = URLRequest(url: url, timeoutInterval: 20)
         r.setValue(key, forHTTPHeaderField: "x-api-key")
         return r
+    }
+
+    /// Requests that carry the key. Redirects are not followed, so the key never goes to another address.
+    static let oturum = URLSession(configuration: .ephemeral, delegate: YonlendirmeYok(), delegateQueue: nil)
+}
+
+private final class YonlendirmeYok: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

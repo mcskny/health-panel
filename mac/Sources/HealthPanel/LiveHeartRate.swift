@@ -22,6 +22,9 @@ final class CanliNabiz: NSObject, ObservableObject {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss"
         let yazi = "\(f.string(from: Date())) \(satir)\n"
+        if let boyut = try? kayitYolu.resourceValues(forKeys: [.fileSizeKey]).fileSize, boyut > 1_000_000 {
+            try? FileManager.default.removeItem(at: kayitYolu)
+        }
         if let h = try? FileHandle(forWritingTo: kayitYolu) {
             h.seekToEndOfFile()
             h.write(yazi.data(using: .utf8)!)
@@ -138,9 +141,19 @@ final class CanliNabiz: NSObject, ObservableObject {
         durum = L("Kapalı", "Off")
     }
 
+    var hatirlaniyor: Bool { !hatirlananCihaz.isEmpty }
+
+    /// Connects to the next watch found; for a new watch, or after connecting to the wrong device.
+    func unut() {
+        hatirlananCihaz = ""
+        durdur()
+        if acik { baslat() }
+    }
+
     private func tara() {
         guard acik, let merkez, merkez.state == .poweredOn else { return }
-        if let bagliOlan = merkez.retrieveConnectedPeripherals(withServices: [nabizServisi]).first {
+        if let bagliOlan = merkez.retrieveConnectedPeripherals(withServices: [nabizServisi])
+            .first(where: { hatirlananCihaz.isEmpty || $0.identifier.uuidString == hatirlananCihaz }) {
             baglan(bagliOlan)
             return
         }
@@ -149,6 +162,7 @@ final class CanliNabiz: NSObject, ObservableObject {
     }
 
     private func baglan(_ p: CBPeripheral) {
+        guard cevre == nil || cevre === p else { return }   // one watch at a time
         merkez?.stopScan()
         cevre = p
         p.delegate = self
@@ -228,7 +242,8 @@ extension CanliNabiz: CBCentralManagerDelegate, CBPeripheralDelegate {
         Task { @MainActor in
             self.kaydet("found: \(peripheral.name ?? "unnamed") \(peripheral.identifier.uuidString.prefix(8)) rssi \(RSSI)")
             let id = peripheral.identifier.uuidString
-            if self.hatirlananCihaz.isEmpty || self.hatirlananCihaz == id || (peripheral.name ?? "").localizedCaseInsensitiveContains("HUAWEI") {
+            // Once a watch is remembered, only that one is used: anyone nearby can broadcast a heart rate under any name.
+            if self.hatirlananCihaz.isEmpty || self.hatirlananCihaz == id {
                 self.baglan(peripheral)
             }
         }
@@ -247,6 +262,8 @@ extension CanliNabiz: CBCentralManagerDelegate, CBPeripheralDelegate {
         Task { @MainActor in
             self.bagli = false
             self.bpm = nil
+            self.cevre = nil
+            guard self.acik else { return }
             self.durum = L("Bağlantı koptu, yeniden aranıyor…", "Disconnected, searching again…")
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.tara() }
         }
@@ -254,6 +271,7 @@ extension CanliNabiz: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         Task { @MainActor in
+            self.cevre = nil
             self.durum = L("Bağlanamadı, yeniden aranıyor…", "Connection failed, searching again…")
             DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.tara() }
         }
@@ -274,6 +292,6 @@ extension CanliNabiz: CBCentralManagerDelegate, CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard let veri = characteristic.value else { return }
-        Task { @MainActor in self.olcumuCoz(veri) }
+        Task { @MainActor in if peripheral === self.cevre { self.olcumuCoz(veri) } }
     }
 }
