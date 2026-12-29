@@ -2,7 +2,7 @@
 
 Huawei saatinin verisini kendi sunucuna toplayan, ondan günlük **toparlanma, uyku ve yük** puanı çıkaran ve Mac menü çubuğunda gösteren küçük bir sistem. Puanlar kendi ortalamana göre hesaplanır; "Bugün nasılsın?" cevapların geldikçe ağırlıklar sana göre ayarlanır.
 
-*English: self-hosted recovery, sleep and strain scores for Huawei watches (via Health Connect), with a macOS menu bar app. The scoring adapts to your own baseline and daily feedback. Docs and UI are in Turkish.*
+**Türkçe** · [English](README.en.md)
 
 <img src="docs/panel.png" width="392" alt="Menü çubuğu paneli, demo veriyle">
 
@@ -27,7 +27,7 @@ Sunucuda yalnız Python standart kütüphanesi kullanılır. Veri senin sunucund
 
 ## Gerekenler
 
-- Huawei saat ve Android 12+ telefon (Huawei Watch Fit 4 Pro ile denendi)
+- Android 12+ telefon ve Huawei saat (Huawei Watch Fit 4 Pro ile denendi). Başka marka mı? → [Diğer saatleri bağlama](docs/saatler.md)
 - [Health Sync](https://healthsync.app) (ücretli, deneme süresi var) ve [HC Webhook](https://github.com/mcnaveen/health-connect-webhook) (açık kaynak)
 - İnternetten erişilebilen, systemd kullanan bir Linux sunucu; Python 3.10+
 - macOS 14+ ve Xcode ya da Command Line Tools (Swift 6)
@@ -119,6 +119,12 @@ cd saglik-paneli/mac && ./kur.sh
 | `sehir`, `enlem`, `boylam` | Hava satırı; silersen satır görünmez ve istek yapılmaz |
 | `notKlasoru` | İsteğe bağlı; notlar Mac'e eşitleniyorsa "Notu aç" düğmesi çıkar |
 
+## Paneli düzenle
+
+Panelin altındaki **Düzenle**'ye bas: oklarla kapsülleri yukarı ya da aşağı taşı, eksiyle kaldır, artıyla geri getir. Karolar (adım, uyku, nabız...) ayrıca sıralanır. **Varsayılan** ilk düzene döndürür.
+
+Eğilim grafiğinin Uyku sekmesinde fareyi bir evrenin üstüne getirince o evre parlar ve süresi yazılır.
+
 ## Puanlar
 
 **Toparlanma (0–100)**, başlangıç ağırlıklarıyla:
@@ -151,6 +157,7 @@ python3 -I ~/saglik/alici.py geri 2026-01-15 huawei 62
 | Belirti | Bak |
 |---|---|
 | Sunucu 401 dönüyor | `x-api-key` değeri `~/saglik/anahtar` ile aynı mı? |
+| Hiç veri görünmüyor ama sunucu 200 dönüyor | `python3 -I ~/saglik/alici.py kaynaklar`: uygulaman "Elenen" altında mı? |
 | Yalnız adım geliyor | Health Sync'in Huawei Health bağlantısı; ilk eşitleme saatler sürebilir |
 | Veri kendiliğinden gelmiyor | HC Webhook'un arka plan izni ve pil kısıtlaması |
 | Panel "Ayar dosyası eksik" diyor | `~/.config/saglik-paneli/ayar.json` geçerli JSON mu? Düzeltince uygulamayı yeniden aç |
@@ -169,3 +176,7 @@ cd mac && swift build && .build/debug/SaglikMenu --onizleme demo panel.png
 ```
 
 Anahtar, ayar dosyası ve veritabanları `.gitignore` içindedir; bunları repoya ekleme.
+
+## Lisans
+
+[GPL-3.0](LICENSE)
