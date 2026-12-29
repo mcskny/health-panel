@@ -20,7 +20,7 @@ DB = os.path.join(DATA, 'veri.db')
 RAW = os.path.join(DATA, 'ham')
 
 AYAR = {'saat_dilimi': 'Europe/Istanbul', 'kasa': os.path.join(DATA, 'kasa'), 'not_yolu': 'notes/saglik',
-        'kalkis': '07:00', 'yas': 30, 'kaynak_not': None}
+        'kalkis': '07:00', 'yas': 30, 'kaynak_not': None, 'kaynaklar': ['nl.appyhapps.healthsync']}
 if os.path.exists(os.path.join(DATA, 'ayar.json')):
     with open(os.path.join(DATA, 'ayar.json')) as f:
         AYAR.update(json.load(f))
@@ -39,9 +39,10 @@ UYKU = {'0': 'bilinmiyor', '1': 'uyanık', '2': 'uyku', '3': 'yatak dışı', '4
         'STAGE_TYPE_AWAKE_IN_BED': 'yatakta uyanık', 'STAGE_TYPE_UNKNOWN': 'bilinmiyor'}
 
 
-# Yalnız saat verisi (Huawei Health → Health Sync) kabul edilir; telefonun kendi sağlık uygulaması elenir.
+# Yalnız ayar.json'daki kaynaklar (varsayılan: Health Sync) kabul edilir; aynı adımı iki uygulama yazarsa çift sayılmasın.
+# Elenenler sayılır: 'alici.py kaynaklar' başka bir saati bağlarken paket adını bulmaya yarar.
 # Kaynağı olmayan toplu (aggregate) kayıtlar süzülemez; onlar için telefonun kendi sağlık uygulamasının Health Connect yazma izni kapatılmalı.
-IZINLI_KAYNAK = {'nl.appyhapps.healthsync'}
+IZINLI_KAYNAK = set(AYAR['kaynaklar'])
 
 
 def db():
@@ -49,6 +50,7 @@ def db():
     c.execute('CREATE TABLE IF NOT EXISTS kayit (anahtar TEXT PRIMARY KEY, tur TEXT, gun TEXT, kid TEXT, veri TEXT)')
     c.execute('CREATE TABLE IF NOT EXISTS geri (gun TEXT, kaynak TEXT, deger INTEGER, zaman TEXT, PRIMARY KEY (gun, kaynak))')
     c.execute('CREATE TABLE IF NOT EXISTS puan_gun (gun TEXT PRIMARY KEY, bilesen TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS elenen (kaynak TEXT, tur TEXT, sayi INTEGER, son TEXT, PRIMARY KEY (kaynak, tur))')
     c.execute('CREATE INDEX IF NOT EXISTS kayit_gun ON kayit (gun)')
     c.execute('CREATE INDEX IF NOT EXISTS kayit_kid ON kayit (kid)')
     return c
@@ -95,6 +97,8 @@ def isle(payload):
                     continue
                 kaynak = (r.get('metadata') or {}).get('data_origin')
                 if kaynak and kaynak not in IZINLI_KAYNAK:
+                    c.execute('INSERT INTO elenen VALUES (?, ?, 1, ?) ON CONFLICT (kaynak, tur) DO UPDATE SET sayi = sayi + 1, son = excluded.son',
+                              (str(kaynak)[:200], tur, datetime.now(TZ).isoformat(timespec='minutes')))
                     continue
                 t = kayit_zamani(tur, r)
                 if t is None:
@@ -306,6 +310,26 @@ def gun_ozeti(turler, gun):
             kova[t.replace(minute=(t.minute // 15) * 15, second=0, microsecond=0).isoformat()].append(v)
         o['sicaklik_seri'] = [{'t': k, 'v': round(sum(v) / len(v), 2)} for k, v in sorted(kova.items())]
     return o
+
+
+def kaynaklari_yaz():
+    """Hangi uygulamadan hangi veri türü geliyor: kabul edilenler ve elenenler."""
+    c = db()
+    alinan = defaultdict(set)
+    for tur, veri in c.execute('SELECT tur, veri FROM kayit'):
+        k = (json.loads(veri).get('metadata') or {}).get('data_origin')
+        alinan[k or '(kaynağı belirsiz)'].add(tur)
+    print('Alınan:')
+    for k in sorted(alinan):
+        print(f"  {k}: {', '.join(sorted(alinan[k]))}")
+    print("Elenen (almak için ayar.json içindeki 'kaynaklar' listesine ekle):")
+    elenen = defaultdict(list)
+    for k, tur in c.execute('SELECT kaynak, tur FROM elenen ORDER BY kaynak, tur'):
+        elenen[k].append(tur)
+    for k, turler in elenen.items():
+        if k not in IZINLI_KAYNAK:
+            print(f"  {k}: {', '.join(turler)}")
+    c.close()
 
 
 def ozetler(c, bitis, n):
@@ -766,6 +790,9 @@ if __name__ == '__main__':
             not_yaz(gun)
             hafta_yaz(gun)
         durum_yaz()
+        sys.exit(0)
+    if len(sys.argv) > 1 and sys.argv[1] == 'kaynaklar':
+        kaynaklari_yaz()
         sys.exit(0)
     if len(sys.argv) == 5 and sys.argv[1] == 'geri':   # alici.py geri 2026-01-15 huawei 62
         geri_kaydet(sys.argv[2], sys.argv[3], int(sys.argv[4]))
