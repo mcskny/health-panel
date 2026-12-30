@@ -84,10 +84,23 @@ struct HazirlikKarti: View {
         }
     }
 
+    /// Today's score, or the last one of the past week: after midnight there is no new score until the night's sleep arrives.
+    private var gun: Gun? { depo.son7.last { $0.hazirlik != nil } }
+
+    private func eskiYazisi(_ g: Gun) -> String {
+        let dun = depo.son7.dropLast().last?.gun == g.gun
+        let ad = dun ? L("Dünün puanı", "Yesterday's score") : L("Son puan: \(Tarih.uzunGun.string(from: g.tarih))", "Last score: \(Tarih.uzunGun.string(from: g.tarih))")
+        return ad + L(" · bugünkü, uykun gelince çıkar", " · today's appears once your sleep arrives")
+    }
+
     var body: some View {
-        if let h = depo.bugun?.hazirlik {
+        if let g = gun, let h = g.hazirlik {
+            let bugunku = g.gun == depo.bugun?.gun
             let r = Self.renk(h.puan)
             VStack(alignment: .leading, spacing: 12) {
+                if !bugunku {
+                    Label(eskiYazisi(g), systemImage: "moon.zzz.fill").font(.system(size: 10)).foregroundStyle(.secondary)
+                }
                 HStack(spacing: 16) {
                     ZStack {
                         Halka(oran: Double(h.puan) / 100, renk: r, kalinlik: 9)
@@ -104,7 +117,7 @@ struct HazirlikKarti: View {
                     }
                     Spacer(minLength: 0)
                 }
-                if let s = depo.bugun?.skor {
+                if let s = g.skor {
                     HStack(spacing: 8) {
                         puanKutusu(L("Uyku", "Sleep"), s.uyku.map { "\($0)" }, "/100", s.uyku.map { Double($0) / 100 }, Renk.uyku)
                         puanKutusu(L("Yük", "Strain"), s.yuk.map { String(format: "%.1f", $0).ondalik }, "/21",
@@ -132,7 +145,7 @@ struct HazirlikKarti: View {
                         }
                     }
                 }
-                hisSatiri(h.ogrenme)
+                if bugunku { hisSatiri(h.ogrenme) }
                 if h.kalibreGun < 4 {
                     Label(L("HRV, gece nabzı ve sıcaklık için kişisel taban oluşuyor (\(h.kalibreGun)/4 gün); skor şimdilik uyku ve yüke dayanıyor.", "Building a personal baseline for HRV, night heart rate, and temperature (\(h.kalibreGun)/4 days); the score is based on sleep and strain for now."),
                           systemImage: "hourglass")
